@@ -14,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,7 +42,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     val scope = rememberCoroutineScope()
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
     var target by remember { mutableStateOf(prefs.getString("target", "Русский") ?: "Русский") }
-    var source by remember { mutableStateOf(prefs.getString("source", "Japanese") ?: "Japanese") }
+    var source by remember { mutableStateOf(prefs.getString("source", "English") ?: "English") }
     var overlay by remember { mutableStateOf(prefs.getBoolean("overlay", true)) }
     var autoScroll by remember { mutableStateOf(prefs.getBoolean("autoscroll", false)) }
     var speed by remember { mutableFloatStateOf(prefs.getFloat("speed", 30f)) }
@@ -63,6 +64,12 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var reader by remember { mutableStateOf(false) }
     var language by remember { mutableStateOf("en") }
     val scroll = rememberScrollState()
+    LaunchedEffect(reader, chapterId, pages.size) {
+        if (reader && pages.isNotEmpty()) {
+            scroll.scrollTo(prefs.getInt("pos_$chapterId", 0).coerceAtLeast(0))
+            snapshotFlow { scroll.value }.collect { prefs.edit().putInt("pos_$chapterId", it).apply() }
+        }
+    }
 
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
     fun openChapter(ch: ChapterItem) {
@@ -217,14 +224,19 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     Text("Закладки", style = MaterialTheme.typography.titleLarge)
                     if (bookmarks.isEmpty()) Text("Здесь будут сохранённые главы.")
                     else bookmarks.forEach { id ->
-                        ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Сохранённая закладка") }, leadingContent = { Icon(Icons.Default.Bookmark, null) }, trailingContent = { IconButton(onClick = { bookmarks = bookmarks - id; saveSet("bookmarks", bookmarks) }) { Icon(Icons.Default.Delete, null) } })
+                        ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Нажмите, чтобы открыть закладку") }, leadingContent = { Icon(Icons.Default.Bookmark, null) }, modifier = Modifier.clickable { openChapter(ChapterItem(id, "Сохранённая глава")) }, trailingContent = { IconButton(onClick = { bookmarks = bookmarks - id; saveSet("bookmarks", bookmarks) }) { Icon(Icons.Default.Delete, null) } })
                     }
                 }
                 2 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                     Text("Загрузки", style = MaterialTheme.typography.titleLarge)
                     if (downloaded.isEmpty()) Text("Скачанных глав пока нет.")
                     downloaded.forEach { id ->
-                        ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Доступна офлайн") }, leadingContent = { Icon(Icons.Default.DownloadDone, null) }, trailingContent = { IconButton(onClick = {
+                        ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Нажмите, чтобы читать офлайн") }, leadingContent = { Icon(Icons.Default.DownloadDone, null) }, modifier = Modifier.clickable {
+                            val dir = File(context.filesDir, "chapters/$id")
+                            val localPages = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.map { it.absolutePath } ?: emptyList()
+                            if (localPages.isNotEmpty()) { chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = "" }
+                            else error = "Файлы главы не найдены"
+                        }, trailingContent = { IconButton(onClick = {
                             File(context.filesDir, "chapters/$id").deleteRecursively()
                             downloaded = downloaded - id; saveSet("downloads", downloaded)
                         }) { Icon(Icons.Default.Delete, null) } })
