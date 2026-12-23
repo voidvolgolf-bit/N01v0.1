@@ -241,7 +241,7 @@ object MangaPillApi {
         val parts = manga.id.split("|", limit = 2)
         if (parts.size != 2) return emptyList()
         val doc = html("$BASE/manga/${parts[0]}/${parts[1]}")
-        return doc.select("#chapters [data-filter-list] a[href^=/chapters/], #chapters a[href^=/chapters/]").mapNotNull { a ->
+        return doc.select("a[href^=/chapters/]").mapNotNull { a ->
             val href = a.attr("href")
             val title = a.text().trim()
             if (href.isBlank() || title.isBlank()) return@mapNotNull null
