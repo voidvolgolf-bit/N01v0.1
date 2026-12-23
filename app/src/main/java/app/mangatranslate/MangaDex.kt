@@ -66,7 +66,35 @@ object MangaDex {
 object AniListApi {
     private val client = OkHttpClient()
     suspend fun search(query: String): List<Pair<String, String>> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val gql = """query (\$search: String) { Page(perPage: 15) { media(search: \$search, type: ANIME) { title { romaji english } seasonYear } } }"""
+        val gql = """query (${': String) { Page(perPage: 15) { media(search: \$search, type: ANIME) { title { romaji english } seasonYear } } }"""
+        val body = JSONObject().put("query", gql).put("variables", JSONObject().put("search", query))
+        val req = Request.Builder().url("https://graphql.anilist.co").post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error("AniList HTTP \${res.code}")
+            val arr = JSONObject(res.body?.string() ?: "{}").optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return@withContext emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val m = arr.optJSONObject(i) ?: return@mapNotNull null
+                val t = m.optJSONObject("title") ?: JSONObject()
+                (t.optString("english").ifBlank { t.optString("romaji") }) to m.optString("seasonYear", "")
+            }
+        }
+    }
+}
+}search: String) { Page(perPage: 15) { media(search: ${', type: ANIME) { title { romaji english } seasonYear } } }"""
+        val body = JSONObject().put("query", gql).put("variables", JSONObject().put("search", query))
+        val req = Request.Builder().url("https://graphql.anilist.co").post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        client.newCall(req).execute().use { res ->
+            if (!res.isSuccessful) error("AniList HTTP \${res.code}")
+            val arr = JSONObject(res.body?.string() ?: "{}").optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return@withContext emptyList()
+            (0 until arr.length()).mapNotNull { i ->
+                val m = arr.optJSONObject(i) ?: return@mapNotNull null
+                val t = m.optJSONObject("title") ?: JSONObject()
+                (t.optString("english").ifBlank { t.optString("romaji") }) to m.optString("seasonYear", "")
+            }
+        }
+    }
+}
+}search, type: ANIME) { title { romaji english } seasonYear } } }"""
         val body = JSONObject().put("query", gql).put("variables", JSONObject().put("search", query))
         val req = Request.Builder().url("https://graphql.anilist.co").post(body.toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(req).execute().use { res ->
