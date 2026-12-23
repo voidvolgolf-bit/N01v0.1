@@ -80,7 +80,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     val listState = rememberLazyListState()
     val readerImageLoader = remember(context) {
         ImageLoader.Builder(context)
-            .okHttpClient { AsuraScansApi.imageHttpClient() }
+            .okHttpClient(AsuraScansApi.imageHttpClient())
             .build()
     }
     var malLoading by remember { mutableStateOf(false) }
