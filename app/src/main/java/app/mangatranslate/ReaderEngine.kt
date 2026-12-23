@@ -26,7 +26,7 @@ data class TranslationBlock(val text: String, val x: Float, val y: Float, val wi
 
 object ReaderEngine {
     private val http = OkHttpClient()
-    suspend fun download(context: Context, url: String, destination: File): File {
+    suspend fun download(context: Context, url: String, destination: File, referer: String? = null): File {
         if (destination.exists() && destination.length() > 0) return destination
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             destination.parentFile?.mkdirs()
@@ -34,8 +34,9 @@ object ReaderEngine {
                 .url(url)
                 .header("User-Agent", "MangaTranslate/1.1")
                 .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
-            if (url.contains("mangadex", ignoreCase = true) || url.contains("uploads.mangadex", ignoreCase = true)) {
-                requestBuilder.header("Referer", "https://mangadex.org/")
+            when {
+                !referer.isNullOrBlank() -> requestBuilder.header("Referer", referer)
+                url.contains("mangadex", ignoreCase = true) -> requestBuilder.header("Referer", "https://mangadex.org/")
             }
             var lastError: Exception? = null
             repeat(3) { attempt ->
@@ -64,11 +65,11 @@ object ReaderEngine {
         return destination
     }
 
-    suspend fun downloadChapter(context: Context, chapterId: String, urls: List<String>): List<String> {
+    suspend fun downloadChapter(context: Context, chapterId: String, urls: List<String>, referer: String? = null): List<String> {
         val dir = File(context.filesDir, "chapters/$chapterId")
         return urls.mapIndexed { index, url ->
             val file = File(dir, "%04d.jpg".format(index + 1))
-            download(context, url, file).absolutePath
+            download(context, url, file, referer).absolutePath
         }
     }
 
