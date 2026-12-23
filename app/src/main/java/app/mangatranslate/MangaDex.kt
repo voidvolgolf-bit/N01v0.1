@@ -213,27 +213,28 @@ object MangaPillApi {
         val url = "$BASE/search?q=" + URLEncoder.encode(query.trim(), "UTF-8") + "&type=&status="
         val doc = html(url)
         val seen = linkedSetOf<String>()
-        return doc.select("div.my-3.grid.justify-end.gap-3.grid-cols-2 > div").mapNotNull { card ->
-            val link = card.selectFirst("a.relative.block") ?: card.selectFirst("a[href^=/manga/]")
-                ?: return@mapNotNull null
+        return doc.select("a[href^=/manga/]").mapNotNull { link ->
             val href = link.attr("href")
             val match = Regex("^/manga/(\\d+)/([a-zA-Z0-9-]+)/?$").find(href) ?: return@mapNotNull null
             val id = match.groupValues[1] + "|" + match.groupValues[2]
             if (!seen.add(id)) return@mapNotNull null
-            val title = card.selectFirst("div.mt-3.font-black.leading-tight.line-clamp-2, div.leading-tight, h3")
-                ?.text()?.trim().orEmpty()
-                .ifBlank { link.selectFirst("img")?.attr("alt").orEmpty() }
+            val card = link.parent()?.parent() ?: link.parent()
+            val image = link.selectFirst("img") ?: card?.selectFirst("img")
+            val title = card?.selectFirst("div.mt-3, h3, .font-black, .leading-tight")?.text()?.trim().orEmpty()
+                .ifBlank { image?.attr("alt").orEmpty() }
                 .ifBlank { link.attr("title") }
+                .ifBlank { link.text().trim() }
             if (title.isBlank()) return@mapNotNull null
-            val image = card.selectFirst("img")
-            val coverRaw = image?.attr("data-src").orEmpty().ifBlank { image?.attr("src").orEmpty() }
+            val coverRaw = image?.attr("data-src").orEmpty()
+                .ifBlank { image?.attr("data-lazy-src").orEmpty() }
+                .ifBlank { image?.attr("src").orEmpty() }
             val cover = when {
                 coverRaw.startsWith("//") -> "https:$coverRaw"
                 coverRaw.startsWith("/") -> "$BASE$coverRaw"
                 else -> coverRaw
             }
             MangaItem(id, title, cover, "MangaPill")
-        }.take(30)
+        }.distinctBy { it.id }.take(30)
     }
 
     suspend fun chapters(manga: MangaItem): List<ChapterItem> {
@@ -253,7 +254,7 @@ object MangaPillApi {
     suspend fun pages(chapterUrl: String): List<String> {
         val doc = html(chapterUrl)
         // MangaPill lazy-loads page images. Support its current tags and safe fallbacks.
-        val urls = doc.select("img.js-page, picture img, img[data-src]").mapNotNull { img ->
+        val urls = doc.select(".page.issue figure img, .page.issue img, img.js-page, picture img, img[data-src]").mapNotNull { img ->
             val raw = img.attr("data-src")
                 .ifBlank { img.attr("data-lazy-src") }
                 .ifBlank { img.attr("src") }
