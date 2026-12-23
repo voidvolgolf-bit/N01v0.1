@@ -1,6 +1,8 @@
 package app.mangatranslate
 
 import android.os.Bundle
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -76,11 +78,16 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
 
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
     fun openChapter(ch: ChapterItem) {
+        if (ch.externalUrl.isNotBlank()) {
+            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ch.externalUrl))) }
+                .onFailure { error = "Не удалось открыть внешний источник: " + it.message }
+            return
+        }
         scope.launch {
             loading = true; error = ""; readerTitle = ch.title; chapterId = ch.id; reader = true; translationBlocks = emptyMap()
             try {
                 pages = MangaDex.pages(ch.id)
-                if (pages.isEmpty()) error = "MangaDex не вернул изображения для этой главы. Возможно, она внешняя или файлы недоступны."
+                if (pages.isEmpty()) error = "У этой главы нет доступных файлов изображений на MangaDex. Возможно, глава размещена вне MangaDex или издатель не загрузил страницы."
                 failedImages = emptySet()
             } catch (e: Exception) { error = e.message ?: "Не удалось загрузить страницы"; pages = emptyList() }
             loading = false
@@ -241,7 +248,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 }
                             )
                             if (selectedManga?.id == manga.id) chapters.forEach { ch ->
-                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text("Нажмите, чтобы читать") }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
+                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(if (ch.externalUrl.isNotBlank()) "Внешний источник · открыть" else "Нажмите, чтобы читать") }, leadingContent = { Icon(if (ch.externalUrl.isNotBlank()) Icons.Default.OpenInNew else Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
                             }
                             HorizontalDivider()
                         }
