@@ -55,7 +55,7 @@ jobs:
           found_pages=False
           for manga in mangas[:5]:
               mid=manga.get("id")
-              feed=get("https://api.mangadex.org/manga/"+mid+"/feed?limit=20&translatedLanguage[]=en&order[chapter][asc]=asc")
+              feed=get("https://api.mangadex.org/manga/"+mid+"/feed?limit=20&translatedLanguage[]=en&order[chapter]=asc")
               for ch in (feed.get("data") or []):
                   attrs=ch.get("attributes") or {}
                   if attrs.get("externalUrl"): continue
