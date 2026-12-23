@@ -319,9 +319,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(manga.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                         Text("${asuraChapterCounts[manga.id]?.let { "$it глав" } ?: "главы…"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        if (selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) {
-                                            Text("${chapters.size} глав", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        }
                                     }
                                 },
                                 supportingContent = { Text(if (manga.source == "MyAnimeList") "Каталог MAL · источник чтения подбирается при открытии" else "${manga.source} · Манга / манхва") },
@@ -361,12 +358,19 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     }
                                 }
                             )
-                            if (false && selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) chapters.forEach { ch ->
-                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(when (ch.source) {
-                                "MangaPill" -> "MangaPill · читать и переводить онлайн"
-                                "Asura Scans" -> "Asura Scans · читать онлайн (публичные главы)"
-                                else -> if (ch.externalUrl.isNotBlank()) "MangaDex · внешняя ссылка без страниц" else "MangaDex · читать онлайн"
-                            }) }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable(enabled = ch.externalUrl.isBlank() || ch.source != "MangaDex") { openChapter(ch) })
+                            if (selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) {
+                                if (chapters.isEmpty()) {
+                                    Text("Список глав пуст. Попробуй обновить поиск или выбрать другую серию.", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 72.dp, top = 8.dp, bottom = 8.dp))
+                                } else {
+                                    chapters.forEach { ch ->
+                                        ListItem(
+                                            headlineContent = { Text(ch.title) },
+                                            supportingContent = { Text("Asura Scans · открыть главу") },
+                                            leadingContent = { Icon(Icons.Default.MenuBook, null) },
+                                            modifier = Modifier.clickable { openChapter(ch) }
+                                        )
+                                    }
+                                }
                             }
                             HorizontalDivider()
                         }
@@ -410,9 +414,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(item.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                         Text("${asuraChapterCounts[item.id]?.let { "$it глав" } ?: "главы…"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        if (selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
-                                            Text("${manhwaChapters.size} глав", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        }
                                     }
                                 },
                                 supportingContent = { Text(item.source) },
@@ -436,9 +437,18 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     }
                                 }
                             )
-                            if (false && selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
-                                manhwaChapters.forEach { ch ->
-                                    ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text("${ch.source} · открыть главу") }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
+                            if (selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
+                                if (manhwaChapters.isEmpty()) {
+                                    Text("Список глав пуст. Попробуй обновить поиск или выбрать другую серию.", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 72.dp, top = 8.dp, bottom = 8.dp))
+                                } else {
+                                    manhwaChapters.forEach { ch ->
+                                        ListItem(
+                                            headlineContent = { Text(ch.title) },
+                                            supportingContent = { Text("Asura Scans · открыть главу") },
+                                            leadingContent = { Icon(Icons.Default.MenuBook, null) },
+                                            modifier = Modifier.clickable { openChapter(ch) }
+                                        )
+                                    }
                                 }
                             }
                             HorizontalDivider()
