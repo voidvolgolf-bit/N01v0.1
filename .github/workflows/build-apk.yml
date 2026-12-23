@@ -34,7 +34,7 @@ jobs:
           assert 'MangaDex.search' not in source and 'MangaPillApi.search' not in source, "Other search sources must be disabled"
           assert 'AsuraScansApi.pages' in source, "Asura reader must be wired"
           assert 'detectTransformGestures' not in source and 'pointerInput(url)' not in source, "Image gestures must not intercept vertical scrolling"
-          assert 'ImageRequest.Builder(context).data(model).size(coil.size.Size.ORIGINAL)' in source, "Original-resolution image loading missing"
+          assert 'ImageRequest.Builder(context).data(model).size(coil.size.Size.ORIGINAL)' in source, "High-resolution bounded image loading missing"
           assert 'asuraChapterCounts[manga.id]' in source and 'asuraChapterCounts[item.id]' in source, "Automatic chapter counters missing"
           assert 'ComickApi.search' not in source and 'ComickApi.chapters' not in source and 'ComickApi.pages' not in source, "Unsupported Comick reader path remains"
           asura = Path("app/src/main/java/app/mangatranslate/AsuraScans.kt").read_text()
