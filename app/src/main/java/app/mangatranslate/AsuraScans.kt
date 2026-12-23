@@ -1,6 +1,15 @@
 package app.mangatranslate
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Rect
 import okhttp3.OkHttpClient
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.asResponseBody
+import okio.Buffer
+import java.io.IOException
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
@@ -82,6 +91,48 @@ object AsuraScansApi {
         }.reversed()
     }
 
+    fun imageHttpClient(): OkHttpClient = client.newBuilder()
+        .addInterceptor(::unscrambleImage)
+        .build()
+
+    private fun unscrambleImage(chain: Interceptor.Chain): okhttp3.Response {
+        val request = chain.request()
+        val response = chain.proceed(request)
+        val fragment = request.url.fragment ?: return response
+        if (!fragment.startsWith("{")) return response
+        val metadata = runCatching { JSONObject(fragment) }.getOrNull()
+            ?: return response
+        val tiles = metadata.optJSONArray("tiles") ?: return response
+        val cols = metadata.optInt("tileCols", 4).coerceAtLeast(1)
+        val rows = metadata.optInt("tileRows", 5).coerceAtLeast(1)
+        val source = response.body?.byteStream()?.use { BitmapFactory.decodeStream(it) }
+            ?: throw IOException("Не удалось декодировать страницу Asura Scans")
+        try {
+            val tileW = source.width / cols
+            val tileH = source.height / rows
+            if (tileW <= 0 || tileH <= 0 || tiles.length() != cols * rows) {
+                throw IOException("Некорректная схема плиток Asura Scans")
+            }
+            val output = Bitmap.createBitmap(tileW * cols, tileH * rows, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(output)
+            for (index in 0 until tiles.length()) {
+                val destination = tiles.optInt(index, -1)
+                if (destination !in 0 until cols * rows) continue
+                val src = Rect((index % cols) * tileW, (index / cols) * tileH,
+                    (index % cols + 1) * tileW, (index / cols + 1) * tileH)
+                val dst = Rect((destination % cols) * tileW, (destination / cols) * tileH,
+                    (destination % cols + 1) * tileW, (destination / cols + 1) * tileH)
+                canvas.drawBitmap(source, src, dst, null)
+            }
+            val buffer = Buffer()
+            output.compress(Bitmap.CompressFormat.WEBP, 100, buffer.outputStream())
+            output.recycle()
+            return response.newBuilder()
+                .body(buffer.asResponseBody("image/webp".toMediaType()))
+                .build()
+        } finally { source.recycle() }
+    }
+
     suspend fun pages(chapterUrl: String): List<String> {
         val url = if (chapterUrl.startsWith("http")) chapterUrl else SITE + chapterUrl
         val doc = Jsoup.parse(text(url, "text/html,application/xhtml+xml"), url)
@@ -94,7 +145,17 @@ object AsuraScansApi {
         } ?: error("Asura Scans: неожиданный формат страниц")
         val result = (0 until array.length()).mapNotNull { i ->
             val page = array.optJSONObject(i) ?: return@mapNotNull null
-            page.optString("url").takeIf { it.startsWith("https://") }
+            val pageUrl = page.optString("url").takeIf { it.startsWith("https://") }
+                ?: return@mapNotNull null
+            val tiles = page.optJSONArray("tiles")
+            if (tiles == null || tiles.length() == 0) pageUrl
+            else {
+                val metadata = JSONObject()
+                    .put("tiles", tiles)
+                    .put("tileCols", page.optInt("tile_cols", 4))
+                    .put("tileRows", page.optInt("tile_rows", 5))
+                pageUrl.substringBefore("#") + "#" + metadata.toString()
+            }
         }
         if (result.isEmpty()) error("Asura Scans не вернул прямые изображения")
         return result
