@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -76,6 +77,15 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var reader by remember { mutableStateOf(false) }
     var language by remember { mutableStateOf("en") }
     val scroll = rememberScrollState()
+
+    // Samsung/Android system Back must close the reader, not finish the activity.
+    BackHandler(enabled = reader) {
+        reader = false
+        externalUrl = ""
+        autoScroll = false
+        prefs.edit().putBoolean("autoscroll", false).apply()
+        error = ""
+    }
     LaunchedEffect(reader, chapterId, pages.size) {
         if (reader && pages.isNotEmpty()) {
             scroll.scrollTo(prefs.getInt("pos_$chapterId", 0).coerceAtLeast(0))
