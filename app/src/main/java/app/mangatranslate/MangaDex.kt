@@ -91,7 +91,7 @@ object AniListApi {
 
     suspend fun search(query: String): List<Pair<String, String>> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val gql = "query (\\$search: String) { Page(perPage: 15) { media(search: \\$search, type: ANIME) { title { romaji english } seasonYear } } }"
+            val gql = "query (\$search: String) { Page(perPage: 15) { media(search: \$search, type: ANIME) { title { romaji english } seasonYear } } }"
             val body = JSONObject()
                 .put("query", gql)
                 .put("variables", JSONObject().put("search", query))
