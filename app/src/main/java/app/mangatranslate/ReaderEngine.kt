@@ -1,0 +1,100 @@
+package app.mangatranslate
+
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.Text
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
+import com.google.mlkit.vision.text.japanese.JapaneseTextRecognizerOptions
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import com.google.mlkit.vision.text.korean.KoreanTextRecognizerOptions
+import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.Translation
+import com.google.mlkit.nl.translate.TranslatorOptions
+import com.google.mlkit.common.model.DownloadConditions
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.FileOutputStream
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+import kotlinx.coroutines.suspendCancellableCoroutine
+
+data class TranslationBlock(val text: String, val x: Float, val y: Float, val width: Float, val height: Float)
+
+object ReaderEngine {
+    private val http = OkHttpClient()
+    suspend fun download(context: Context, url: String, destination: File): File {
+        if (destination.exists() && destination.length() > 0) return destination
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            destination.parentFile?.mkdirs()
+            val request = Request.Builder().url(url).build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("Не удалось скачать страницу: HTTP \${response.code}")
+                response.body?.byteStream()?.use { input -> FileOutputStream(destination).use { output -> input.copyTo(output) } }
+            }
+        }
+        return destination
+    }
+
+    suspend fun downloadChapter(context: Context, chapterId: String, urls: List<String>): List<String> {
+        val dir = File(context.filesDir, "chapters/$chapterId")
+        return urls.mapIndexed { index, url ->
+            val file = File(dir, "%04d.jpg".format(index + 1))
+            download(context, url, file).absolutePath
+        }
+    }
+
+    suspend fun translatePage(context: Context, pathOrUrl: String, target: String, source: String): Pair<Int, List<TranslationBlock>> {
+        val file = if (pathOrUrl.startsWith("http")) {
+            val name = pathOrUrl.substringAfterLast('/').substringBefore('?').ifBlank { "page.jpg" }
+            download(context, pathOrUrl, File(context.cacheDir, name))
+        } else File(pathOrUrl)
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: error("Не удалось открыть изображение")
+        val image = InputImage.fromFilePath(context, Uri.fromFile(file))
+        val recognizer = when (source) {
+            "Japanese" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
+            "Chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+            "Korean" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
+            else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        }
+        val recognized = suspendCancellableCoroutine<Text> { continuation ->
+            recognizer.process(image).addOnSuccessListener { continuation.resume(it) }
+                .addOnFailureListener { continuation.resumeWithException(it) }
+        }
+        val sourceLang = when (source) {
+            "Japanese" -> TranslateLanguage.JAPANESE
+            "Chinese" -> TranslateLanguage.CHINESE
+            "Korean" -> TranslateLanguage.KOREAN
+            else -> TranslateLanguage.ENGLISH
+        }
+        val targetLang = if (target == "Русский") TranslateLanguage.RUSSIAN else TranslateLanguage.ENGLISH
+        val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(sourceLang).setTargetLanguage(targetLang).build())
+        try {
+            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
+            val blocks = mutableListOf<TranslationBlock>()
+            for (block in recognized.textBlocks) {
+                val rect = block.boundingBox ?: continue
+                val raw = block.text.trim()
+                if (raw.isBlank()) continue
+                val translated = translator.translate(raw).awaitTask()
+                blocks += TranslationBlock(translated, rect.left.toFloat() / bitmap.width, rect.top.toFloat() / bitmap.height,
+                    rect.width().toFloat() / bitmap.width, rect.height().toFloat() / bitmap.height)
+            }
+            bitmap.recycle()
+            blocks.size to blocks
+        } finally {
+            recognizer.close()
+            translator.close()
+        }
+    }
+}
+
+private suspend fun <T> com.google.android.gms.tasks.Task<T>.awaitTask(): T =
+    suspendCancellableCoroutine { continuation ->
+        addOnSuccessListener { if (continuation.isActive) continuation.resume(it) }
+        addOnFailureListener { if (continuation.isActive) continuation.resumeWithException(it) }
+        addOnCanceledListener { continuation.cancel() }
+    }
