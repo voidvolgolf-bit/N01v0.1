@@ -86,10 +86,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
 
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
     fun openChapter(ch: ChapterItem) {
-        if (ch.source == "Comick") {
-            error = "Comick пока отдаёт только каталог и ссылки на главы. Прямое получение файлов страниц ещё не реализовано, поэтому браузер не открываю."
-            return
-        }
         if (ch.source == "MangaDex" && ch.externalUrl.isNotBlank()) {
             error = "У этой записи MangaDex есть только внешняя ссылка, но нет загруженных страниц. Попробуй эту серию в MangaPill или другую главу."
             return
@@ -105,12 +101,17 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             try {
                 val remotePages = when (ch.source) {
                     "MangaPill" -> MangaPillApi.pages(ch.externalUrl)
+                    "Comick" -> ComickApi.pages(ch.id)
                     else -> MangaDex.pages(ch.id)
                 }
                 if (remotePages.isEmpty()) {
                     error = "Источник не вернул прямые изображения страниц. Эта глава пока недоступна для локального чтения."
                 } else {
-                    val referer = if (ch.source == "MangaPill") MangaPillApi.referer(ch.externalUrl) else null
+                    val referer = when (ch.source) {
+                        "MangaPill" -> MangaPillApi.referer(ch.externalUrl)
+                        "Comick" -> ComickApi.referer()
+                        else -> null
+                    }
                     val localPages = ReaderEngine.downloadChapter(context, chapterId, remotePages, referer)
                     if (localPages.size != remotePages.size || localPages.any { !File(it).exists() || File(it).length() < 1024L }) {
                         error = "Не все страницы удалось скачать. Глава не добавлена в библиотеку."
