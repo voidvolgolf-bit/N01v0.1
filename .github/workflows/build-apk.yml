@@ -1,4 +1,5 @@
 name: Build MangaTranslate APK
+# Rebuild after MangaDex chapter page handling fixes
 on:
   workflow_dispatch:
   push:
