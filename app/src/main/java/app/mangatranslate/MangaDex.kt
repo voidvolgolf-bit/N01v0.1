@@ -9,7 +9,7 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class MangaItem(val id: String, val title: String, val coverUrl: String = "", val source: String = "MangaDex")
-data class ChapterItem(val id: String, val title: String, val chapter: String = "", val externalUrl: String = "")
+data class ChapterItem(val id: String, val title: String, val chapter: String = "", val externalUrl: String = "", val source: String = "MangaDex")
 
 object MangaDex {
     private val client = OkHttpClient.Builder()
@@ -181,4 +181,75 @@ object ComickApi {
             ChapterItem(chapterHid, title, number, "https://comick.dev/comic/$slug/$chapterHid-chapter-$number")
         }.reversed()
     }
+}
+
+
+/**
+ * MangaPill adapter. Reads only publicly accessible HTML and page image URLs.
+ * It does not automate login, bypass paywalls, or open a browser inside the app.
+ */
+object MangaPillApi {
+    private const val BASE = "https://mangapill.com"
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .build()
+
+    private suspend fun html(url: String): org.jsoup.nodes.Document =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val request = Request.Builder().url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36")
+                .header("Accept", "text/html,application/xhtml+xml")
+                .header("Referer", BASE + "/")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("MangaPill HTTP ${response.code}")
+                org.jsoup.Jsoup.parse(response.body?.string().orEmpty(), url)
+            }
+        }
+
+    suspend fun search(query: String): List<MangaItem> {
+        val url = "$BASE/search?q=" + URLEncoder.encode(query, "UTF-8")
+        val doc = html(url)
+        val seen = linkedSetOf<String>()
+        return doc.select("a[href^=/manga/]").mapNotNull { a ->
+            val href = a.attr("href")
+            val match = Regex("^/manga/(\\d+)/([a-zA-Z0-9-]+)").find(href) ?: return@mapNotNull null
+            val id = match.groupValues[1] + "|" + match.groupValues[2]
+            if (!seen.add(id)) return@mapNotNull null
+            val title = a.selectFirst("div.mt-3, h3, .font-black")?.text()
+                ?.takeIf { it.isNotBlank() } ?: a.attr("title").ifBlank { a.text() }
+            if (title.isBlank()) return@mapNotNull null
+            val image = a.selectFirst("img")
+            val cover = image?.let { it.attr("data-src").ifBlank { it.attr("src") } }.orEmpty()
+            MangaItem(id, title, cover, "MangaPill")
+        }.take(30)
+    }
+
+    suspend fun chapters(manga: MangaItem): List<ChapterItem> {
+        val parts = manga.id.split("|", limit = 2)
+        if (parts.size != 2) return emptyList()
+        val doc = html("$BASE/manga/${parts[0]}/${parts[1]}")
+        return doc.select("#chapters a[href^=/chapters/]").mapNotNull { a ->
+            val href = a.attr("href")
+            val title = a.text().trim()
+            if (href.isBlank() || title.isBlank()) return@mapNotNull null
+            val absolute = if (href.startsWith("http")) href else BASE + href
+            val id = href.trim('/').substringAfterLast("/")
+            ChapterItem("mangapill:$id", title, title, absolute, "MangaPill")
+        }.distinctBy { it.id }
+    }
+
+    suspend fun pages(chapterUrl: String): List<String> {
+        val doc = html(chapterUrl)
+        val urls = doc.select("img.js-page").mapNotNull { img ->
+            val value = img.attr("data-src").ifBlank { img.attr("src") }
+            if (value.isBlank() || value.startsWith("data:")) null
+            else img.absUrl(if (img.hasAttr("data-src")) "data-src" else "src")
+        }.filter { it.startsWith("https://") }
+        return urls.distinct()
+    }
+
+    fun referer(chapterUrl: String): String = chapterUrl
 }
