@@ -91,7 +91,7 @@ object ReaderEngine {
             else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         }
         var translator: com.google.mlkit.nl.translate.Translator? = null
-        try {
+        return try {
             val recognized = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
             if (recognized.textBlocks.isEmpty()) return 0 to emptyList()
             val sourceLang = when (source) {
