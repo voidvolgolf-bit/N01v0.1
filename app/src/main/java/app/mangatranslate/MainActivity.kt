@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -75,8 +76,22 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var translating by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var reader by remember { mutableStateOf(false) }
     var language by remember { mutableStateOf("en") }
-    val scroll = rememberScrollState()
-    LaunchedEffect(Unit) { topManhwa = runCatching { MyAnimeListApi.topOngoingManhwa() }.getOrElse { emptyList() } }
+    val listState = rememberLazyListState()
+    var malLoading by remember { mutableStateOf(false) }
+    var malError by remember { mutableStateOf("") }
+    fun loadTopManhwa() {
+        scope.launch {
+            malLoading = true
+            malError = ""
+            try {
+                topManhwa = MyAnimeListApi.topOngoingManhwa()
+                if (topManhwa.isEmpty()) malError = "MAL пока не вернул список. Попробуй обновить."
+            } catch (e: Exception) {
+                malError = e.message ?: "Не удалось загрузить рейтинг MAL"
+            } finally { malLoading = false }
+        }
+    }
+    LaunchedEffect(Unit) { loadTopManhwa() }
 
     // Samsung/Android system Back must close the reader, not finish the activity.
     BackHandler(enabled = reader) {
@@ -87,8 +102,10 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     }
     LaunchedEffect(reader, chapterId, pages.size) {
         if (reader && pages.isNotEmpty()) {
-            scroll.scrollTo(prefs.getInt("pos_$chapterId", 0).coerceAtLeast(0))
-            snapshotFlow { scroll.value }.collect { prefs.edit().putInt("pos_$chapterId", it).apply() }
+            listState.scrollToItem(prefs.getInt("pos_$chapterId", 0).coerceIn(0, pages.lastIndex))
+            snapshotFlow { listState.firstVisibleItemIndex }.collect {
+                prefs.edit().putInt("pos_$chapterId", it).apply()
+            }
         }
     }
 
@@ -183,13 +200,14 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
                     if (pages.isEmpty() && !loading && error.isBlank()) Text("В этой главе нет доступных страниц.", modifier = Modifier.padding(16.dp))
                     LaunchedEffect(autoScroll, speed, pages.size) {
-                        while (autoScroll && scroll.value < scroll.maxValue) {
-                            delay(50)
-                            scroll.animateScrollTo((scroll.value + (speed * 0.05f).toInt().coerceAtLeast(1)).coerceAtMost(scroll.maxValue))
+                        while (autoScroll && listState.firstVisibleItemIndex < pages.lastIndex) {
+                            delay((1200f / (speed / 10f).coerceAtLeast(0.5f)).toLong().coerceIn(120L, 2400L))
+                            listState.animateScrollToItem((listState.firstVisibleItemIndex + 1).coerceAtMost(pages.lastIndex))
                         }
                     }
-                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
-                        pages.forEachIndexed { index, url ->
+                    LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
+                        items(pages.size, key = { index -> "$chapterId-$index" }) { index ->
+                            val url = pages[index]
                             val model = if (url.startsWith("/")) File(url) else url
                             val imageRatio = imageRatios[index] ?: remember(url) {
                                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -258,8 +276,15 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             } else when (tab) {
                 0 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
                     Text("Топ‑10 манхв · MyAnimeList · онгоинг", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    if (topManhwa.isEmpty()) Text("Загружаю рейтинг MAL…", style = MaterialTheme.typography.bodySmall)
-                    else LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                    if (malLoading) {
+                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                        Text("Загружаю рейтинг MAL…", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (malError.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(malError, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { loadTopManhwa() }, enabled = !malLoading) { Text("Повторить") }
+                    }
+                    if (topManhwa.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
                         items(topManhwa, key = { it.malId }) { item ->
                             Card(Modifier.width(142.dp).clickable { query = item.title }) {
                                 Column(Modifier.padding(8.dp)) {
@@ -337,7 +362,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 "Asura Scans" -> "Asura Scans · читать онлайн (публичные главы)"
                                 "Comick" -> "Comick · источник экспериментальный"
                                 else -> if (ch.externalUrl.isNotBlank()) "MangaDex · внешняя ссылка без страниц" else "MangaDex · читать онлайн"
-                            }) }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
+                            }) }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable(enabled = ch.externalUrl.isBlank() || ch.source != "MangaDex") { openChapter(ch) })
                             }
                             HorizontalDivider()
                         }
