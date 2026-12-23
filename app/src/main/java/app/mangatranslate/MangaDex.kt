@@ -16,7 +16,7 @@ object MangaDex {
     private suspend fun get(url: String): JSONObject = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val req = Request.Builder().url(url).header("User-Agent", "MangaTranslate/1.0").build()
         client.newCall(req).execute().use { response ->
-            if (!response.isSuccessful) error("HTTP \${response.code}")
+            if (!response.isSuccessful) error("HTTP ${response.code}")
             JSONObject(response.body?.string() ?: "{}")
         }
     }
@@ -35,7 +35,7 @@ object MangaDex {
                 val rel = rels.optJSONObject(j) ?: continue
                 if (rel.optString("type") == "cover_art") {
                     val file = rel.optJSONObject("attributes")?.optString("fileName").orEmpty()
-                    if (file.isNotBlank()) cover = "https://uploads.mangadex.org/covers/\${item.optString("id")}/$file.256.jpg"
+                    if (file.isNotBlank()) cover = "https://uploads.mangadex.org/covers/${item.optString("id")}/$file.256.jpg"
                 }
             }
             MangaItem(item.optString("id"), title, cover)
@@ -60,17 +60,17 @@ object MangaDex {
         val chapter = json.optJSONObject("chapter") ?: JSONObject()
         val hash = chapter.optString("hash")
         val files = chapter.optJSONArray("data") ?: return emptyList()
-        return (0 until files.length()).map { i -> "$base/data/$hash/\${files.getString(i)}" }
+        return (0 until files.length()).map { i -> "$base/data/$hash/${files.getString(i)}" }
     }
 }
 object AniListApi {
     private val client = OkHttpClient()
     suspend fun search(query: String): List<Pair<String, String>> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val gql = """query (${': String) { Page(perPage: 15) { media(search: \$search, type: ANIME) { title { romaji english } seasonYear } } }"""
+        val gql = "query (\$search: String) { Page(perPage: 15) { media(search: \$search, type: ANIME) { title { romaji english } seasonYear } } }"
         val body = JSONObject().put("query", gql).put("variables", JSONObject().put("search", query))
         val req = Request.Builder().url("https://graphql.anilist.co").post(body.toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) error("AniList HTTP \${res.code}")
+            if (!res.isSuccessful) error("AniList HTTP ${res.code}")
             val arr = JSONObject(res.body?.string() ?: "{}").optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return@withContext emptyList()
             (0 until arr.length()).mapNotNull { i ->
                 val m = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -84,7 +84,7 @@ object AniListApi {
         val body = JSONObject().put("query", gql).put("variables", JSONObject().put("search", query))
         val req = Request.Builder().url("https://graphql.anilist.co").post(body.toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) error("AniList HTTP \${res.code}")
+            if (!res.isSuccessful) error("AniList HTTP ${res.code}")
             val arr = JSONObject(res.body?.string() ?: "{}").optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return@withContext emptyList()
             (0 until arr.length()).mapNotNull { i ->
                 val m = arr.optJSONObject(i) ?: return@mapNotNull null
@@ -98,7 +98,7 @@ object AniListApi {
         val body = JSONObject().put("query", gql).put("variables", JSONObject().put("search", query))
         val req = Request.Builder().url("https://graphql.anilist.co").post(body.toString().toRequestBody("application/json".toMediaType())).build()
         client.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) error("AniList HTTP \${res.code}")
+            if (!res.isSuccessful) error("AniList HTTP ${res.code}")
             val arr = JSONObject(res.body?.string() ?: "{}").optJSONObject("data")?.optJSONObject("Page")?.optJSONArray("media") ?: return@withContext emptyList()
             (0 until arr.length()).mapNotNull { i ->
                 val m = arr.optJSONObject(i) ?: return@mapNotNull null
