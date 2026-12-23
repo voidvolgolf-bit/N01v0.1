@@ -321,30 +321,24 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 anime = emptyList()
                                 try {
                                     val attempts = coroutineScope {
-                                        val dex = async { kotlinx.coroutines.withTimeoutOrNull(18000) { runCatching { MangaDex.search(searchText) } } }
-                                        val comick = async { kotlinx.coroutines.withTimeoutOrNull(14000) { runCatching { ComickApi.search(searchText) } } }
-                                        val pill = async { kotlinx.coroutines.withTimeoutOrNull(14000) { runCatching { MangaPillApi.search(searchText) } } }
-                                        val asura = async { kotlinx.coroutines.withTimeoutOrNull(14000) { runCatching { AsuraScansApi.search(searchText) } } }
-                                        listOf(dex.await(), comick.await(), pill.await(), asura.await())
+                                        val tenrai = async { runCatching { TenraiMangaSearch.search(searchText) } }
+                                        val dex = async { runCatching { MangaDex.search(searchText) } }
+                                        val comick = async { runCatching { ComickApi.search(searchText) } }
+                                        val pill = async { runCatching { MangaPillApi.search(searchText) } }
+                                        val asura = async { runCatching { AsuraScansApi.search(searchText) } }
+                                        listOf(tenrai.await(), dex.await(), asura.await(), comick.await(), pill.await())
                                     }
-                                    val labels = listOf("MangaDex", "Comick", "MangaPill", "Asura Scans")
-                                    val results = attempts.mapIndexedNotNull { index, attempt ->
-                                        attempt?.getOrNull()?.let { result -> result }
-                                    }.flatten()
+                                    val labels = listOf("Каталог MAL", "MangaDex", "Asura Scans", "Comick", "MangaPill")
+                                    val results = attempts.mapNotNull { it.getOrNull() }.flatten()
                                     mangas = results.distinctBy { "${it.source}:${it.id}" }
                                     val sourceErrors = attempts.mapIndexedNotNull { index, attempt ->
-                                        when {
-                                            attempt == null -> "${labels[index]}: превышено время ожидания"
-                                            attempt.isFailure -> "${labels[index]}: ${attempt.exceptionOrNull()?.message ?: "ошибка запроса"}"
-                                            else -> null
-                                        }
+                                        if (attempt.isFailure) "${labels[index]}: ${attempt.exceptionOrNull()?.message ?: "ошибка запроса"}" else null
                                     }
                                     error = when {
                                         mangas.isNotEmpty() && sourceErrors.isNotEmpty() ->
-                                            "Найдено: ${mangas.size}. Не ответили: ${sourceErrors.joinToString("; ")}"
+                                            "Найдено: ${mangas.size}. Недоступны: ${sourceErrors.joinToString("; ")}"
                                         mangas.isNotEmpty() -> ""
-                                        sourceErrors.isNotEmpty() -> "Источники не вернули результаты. ${sourceErrors.joinToString("; ")}"
-                                        else -> "Ничего не найдено. Попробуй другое название или английское написание."
+                                        else -> "Ничего не найдено ни в каталоге MAL, ни в источниках чтения. ${sourceErrors.joinToString("; ")}"
                                     }
                                 }
                                 catch (e: Exception) { error = e.message ?: "Ошибка поиска" }
@@ -360,27 +354,44 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
                     LazyColumn {
-                        items(mangas, key = { it.id }) { manga ->
+                        items(mangas, key = { "${it.source}:${it.id}" }) { manga ->
                             ListItem(
                                 headlineContent = { Text(manga.title, fontWeight = FontWeight.SemiBold) },
                                 supportingContent = { Text("${manga.source} · Манга / манхва") },
                                 leadingContent = { AsyncImage(manga.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
                                 modifier = Modifier.clickable {
-                                    selectedManga = manga
+                                    error = ""
                                     scope.launch {
                                         loading = true
-                                        try { chapters = when (manga.source) {
-                                            "Comick" -> ComickApi.chapters(manga, language)
-                                            "MangaPill" -> MangaPillApi.chapters(manga)
-                                            "Asura Scans" -> AsuraScansApi.chapters(manga)
-                                            else -> MangaDex.chapters(manga.id, language)
-                                        } }
-                                        catch (e: Exception) { error = e.message ?: "Не удалось загрузить главы" }
+                                        try {
+                                            val target = if (manga.source == "MyAnimeList") {
+                                                val candidates = coroutineScope {
+                                                    val dex = async { runCatching { MangaDex.search(manga.title) } }
+                                                    val asura = async { runCatching { AsuraScansApi.search(manga.title) } }
+                                                    val comick = async { runCatching { ComickApi.search(manga.title) } }
+                                                    val pill = async { runCatching { MangaPillApi.search(manga.title) } }
+                                                    listOf(dex.await(), asura.await(), comick.await(), pill.await())
+                                                }.filter { it.isSuccess }.flatMap { it.getOrNull().orEmpty() }
+                                                candidates.firstOrNull()
+                                                    ?: error("Название найдено в MAL, но доступный источник страниц не нашёл эту серию.")
+                                            } else manga
+                                            selectedManga = target
+                                            chapters = when (target.source) {
+                                                "Comick" -> ComickApi.chapters(target, language)
+                                                "MangaPill" -> MangaPillApi.chapters(target)
+                                                "Asura Scans" -> AsuraScansApi.chapters(target)
+                                                else -> MangaDex.chapters(target.id, language)
+                                            }
+                                            if (chapters.isEmpty()) error = "Серия найдена (${target.source}), но источник не вернул доступных глав."
+                                        } catch (e: Exception) {
+                                            error = e.message ?: "Не удалось загрузить главы"
+                                            chapters = emptyList()
+                                        }
                                         loading = false
                                     }
                                 }
                             )
-                            if (selectedManga?.id == manga.id) chapters.forEach { ch ->
+                            if (selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) chapters.forEach { ch ->
                                 ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(when (ch.source) {
                                 "MangaPill" -> "MangaPill · читать и переводить онлайн"
                                 "Asura Scans" -> "Asura Scans · читать онлайн (публичные главы)"
