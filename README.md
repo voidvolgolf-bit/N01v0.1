@@ -14,7 +14,7 @@ Android 8+ manga/manhwa reader. Kotlin + Jetpack Compose.
 
 ## Build
 Open in Android Studio (AGP 8.9.2 / Gradle 8.11.1 / JDK 17) or run:
-`./gradlew assembleDebug`
+`gradle assembleDebug` (Gradle 8.11.1, JDK 17)
 
 Android minSdk 26, targetSdk 35.
 
