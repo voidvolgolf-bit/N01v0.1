@@ -238,7 +238,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         }) { Icon(Icons.Default.Search, null) }
                     }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Источники: MangaDex + Comick · аниме: AniList", style = MaterialTheme.typography.labelSmall)
+                        Text("Чтение и перевод: MangaDex · каталог: Comick · аниме: AniList", style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { language = if (language == "en") "ru" else "en" }) { Text(if (language == "en") "Главы EN" else "Главы RU") }
                     }
