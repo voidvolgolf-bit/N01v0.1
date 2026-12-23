@@ -24,6 +24,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
@@ -58,6 +59,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var pages by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    var failedImages by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var downloaded by remember { mutableStateOf(prefs.getStringSet("downloads", emptySet())?.toSet() ?: emptySet()) }
     var bookmarks by remember { mutableStateOf(prefs.getStringSet("bookmarks", emptySet())?.toSet() ?: emptySet()) }
     var translationBlocks by remember { mutableStateOf<Map<Int, List<TranslationBlock>>>(emptyMap()) }
@@ -76,8 +78,11 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     fun openChapter(ch: ChapterItem) {
         scope.launch {
             loading = true; error = ""; readerTitle = ch.title; chapterId = ch.id; reader = true; translationBlocks = emptyMap()
-            try { pages = MangaDex.pages(ch.id) }
-            catch (e: Exception) { error = e.message ?: "Не удалось загрузить главы"; pages = emptyList() }
+            try {
+                pages = MangaDex.pages(ch.id)
+                if (pages.isEmpty()) error = "MangaDex не вернул изображения для этой главы. Возможно, она внешняя или файлы недоступны."
+                failedImages = emptySet()
+            } catch (e: Exception) { error = e.message ?: "Не удалось загрузить страницы"; pages = emptyList() }
             loading = false
         }
     }
@@ -137,6 +142,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     }
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
+                    if (pages.isEmpty() && !loading && error.isBlank()) Text("В этой главе нет доступных страниц.", modifier = Modifier.padding(16.dp))
                     LaunchedEffect(autoScroll, speed, pages.size) {
                         while (autoScroll && scroll.value < scroll.maxValue) {
                             delay(50)
@@ -147,7 +153,8 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         pages.forEachIndexed { index, url ->
                             val model = if (url.startsWith("/")) File(url) else url
                             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.70f).background(Color.Black)) {
-                                AsyncImage(model = model, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                                AsyncImage(model = ImageRequest.Builder(context).data(model).addHeader("Referer", "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), contentDescription = "Страница ${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize(), onError = { failedImages = failedImages + index })
+                                if (index in failedImages) Text("Не удалось загрузить изображение. Проверь интернет или выбери другую главу.", color = Color.White, modifier = Modifier.align(Alignment.Center).padding(20.dp))
                                 if (overlay) translationBlocks[index]?.forEach { block ->
                                     val x = maxWidth * block.x.coerceIn(0f, 0.98f)
                                     val y = maxHeight * block.y.coerceIn(0f, 0.98f)
@@ -185,9 +192,12 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             scope.launch {
                                 loading = true
                                 try {
-                                    pages = ReaderEngine.downloadChapter(context, chapterId, pages)
+                                    if (pages.isEmpty()) error("Нет страниц для скачивания. Открой главу заново или выбери другую.")
+                                    val local = ReaderEngine.downloadChapter(context, chapterId, pages)
+                                    if (local.isEmpty() || local.any { !File(it).exists() || File(it).length() == 0L }) error("Не все страницы удалось скачать.")
+                                    pages = local
                                     downloaded = downloaded + chapterId; saveSet("downloads", downloaded)
-                                    error = "Глава сохранена для офлайн-чтения"
+                                    error = "Скачано страниц: ${local.size}. Глава доступна офлайн."
                                 } catch (e: Exception) { error = e.message ?: "Ошибка загрузки" }
                                 loading = false
                             }
@@ -248,12 +258,13 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 }
                 2 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                     Text("Загрузки", style = MaterialTheme.typography.titleLarge)
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
                     if (downloaded.isEmpty()) Text("Скачанных глав пока нет.")
                     downloaded.forEach { id ->
                         ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Нажмите, чтобы читать офлайн") }, leadingContent = { Icon(Icons.Default.DownloadDone, null) }, modifier = Modifier.clickable {
                             val dir = File(context.filesDir, "chapters/$id")
                             val localPages = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.map { it.absolutePath } ?: emptyList()
-                            if (localPages.isNotEmpty()) { chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = "" }
+                            if (localPages.isNotEmpty()) { chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = ""; failedImages = emptySet() }
                             else error = "Файлы главы не найдены"
                         }, trailingContent = { IconButton(onClick = {
                             File(context.filesDir, "chapters/$id").deleteRecursively()
