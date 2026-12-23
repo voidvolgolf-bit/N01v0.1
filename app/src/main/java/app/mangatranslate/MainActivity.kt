@@ -316,28 +316,36 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         IconButton(enabled = query.isNotBlank() && !loading, onClick = {
                             scope.launch {
                                 loading = true; error = ""
+                                val searchText = query.trim()
+                                mangas = emptyList()
+                                anime = emptyList()
                                 try {
-                                    val (dexAttempt, comickAttempt, pillAttempt, asuraAttempt) = coroutineScope {
-                                        val dex = async { runCatching { MangaDex.search(query) } }
-                                        val comick = async { runCatching { ComickApi.search(query) } }
-                                        val pill = async { runCatching { MangaPillApi.search(query) } }
-                                        val asura = async { runCatching { AsuraScansApi.search(query) } }
+                                    val attempts = coroutineScope {
+                                        val dex = async { kotlinx.coroutines.withTimeoutOrNull(18000) { runCatching { MangaDex.search(searchText) } } }
+                                        val comick = async { kotlinx.coroutines.withTimeoutOrNull(14000) { runCatching { ComickApi.search(searchText) } } }
+                                        val pill = async { kotlinx.coroutines.withTimeoutOrNull(14000) { runCatching { MangaPillApi.search(searchText) } } }
+                                        val asura = async { kotlinx.coroutines.withTimeoutOrNull(14000) { runCatching { AsuraScansApi.search(searchText) } } }
                                         listOf(dex.await(), comick.await(), pill.await(), asura.await())
                                     }
-                                    val dexResults = dexAttempt.getOrElse { emptyList() }
-                                    val comickResults = comickAttempt.getOrElse { emptyList() }
-                                    val pillResults = pillAttempt.getOrElse { emptyList() }
-                                    val asuraResults = asuraAttempt.getOrElse { emptyList() }
-                                    mangas = dexResults + comickResults + pillResults + asuraResults
-                                    anime = AniListApi.search(query)
-                                    val sourceErrors = listOfNotNull(
-                                        dexAttempt.exceptionOrNull()?.let { "MangaDex: ${it.message}" },
-                                        comickAttempt.exceptionOrNull()?.let { "Comick: ${it.message}" },
-                                        pillAttempt.exceptionOrNull()?.let { "MangaPill: ${it.message}" },
-                                        asuraAttempt.exceptionOrNull()?.let { "Asura Scans: ${it.message}" }
-                                    )
-                                    if (sourceErrors.isNotEmpty()) error = sourceErrors.joinToString("\n")
-                                    if (mangas.isEmpty() && anime.isEmpty() && error.isBlank()) error = "Ничего не найдено или источники временно недоступны."
+                                    val labels = listOf("MangaDex", "Comick", "MangaPill", "Asura Scans")
+                                    val results = attempts.mapIndexedNotNull { index, attempt ->
+                                        attempt?.getOrNull()?.let { result -> result }
+                                    }.flatten()
+                                    mangas = results.distinctBy { "${it.source}:${it.id}" }
+                                    val sourceErrors = attempts.mapIndexedNotNull { index, attempt ->
+                                        when {
+                                            attempt == null -> "${labels[index]}: превышено время ожидания"
+                                            attempt.isFailure -> "${labels[index]}: ${attempt.exceptionOrNull()?.message ?: "ошибка запроса"}"
+                                            else -> null
+                                        }
+                                    }
+                                    error = when {
+                                        mangas.isNotEmpty() && sourceErrors.isNotEmpty() ->
+                                            "Найдено: ${mangas.size}. Не ответили: ${sourceErrors.joinToString("; ")}"
+                                        mangas.isNotEmpty() -> ""
+                                        sourceErrors.isNotEmpty() -> "Источники не вернули результаты. ${sourceErrors.joinToString("; ")}"
+                                        else -> "Ничего не найдено. Попробуй другое название или английское написание."
+                                    }
                                 }
                                 catch (e: Exception) { error = e.message ?: "Ошибка поиска" }
                                 loading = false
