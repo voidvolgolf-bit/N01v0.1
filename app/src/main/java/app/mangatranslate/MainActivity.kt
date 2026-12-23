@@ -8,6 +8,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -23,6 +24,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -68,6 +73,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var topManhwa by remember { mutableStateOf<List<TopManhwaItem>>(emptyList()) }
     var readerReferer by remember { mutableStateOf<String?>(null) }
     var imageRatios by remember { mutableStateOf<Map<Int, Float>>(emptyMap()) }
+    var imageSizes by remember { mutableStateOf<Map<Int, Pair<Int, Int>>>(emptyMap()) }
     var anime by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
     var selectedManga by remember { mutableStateOf<MangaItem?>(null) }
@@ -132,6 +138,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             translationBlocks = emptyMap()
             pages = emptyList()
             imageRatios = emptyMap()
+            imageSizes = emptyMap()
             readerReferer = when (ch.source) {
                 "MangaPill" -> MangaPillApi.referer(ch.externalUrl)
                 "Asura Scans" -> AsuraScansApi.referer(ch.externalUrl)
@@ -226,17 +233,32 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         items(pages.size, key = { index -> "$chapterId-$index" }) { index ->
                             val url = pages[index]
                             val model = if (url.startsWith("/")) File(url) else url
+                            var zoom by remember(url) { mutableFloatStateOf(1f) }
+                            var pan by remember(url) { mutableStateOf(Offset.Zero) }
                             val imageRatio = imageRatios[index] ?: remember(url) {
                                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                 if (!url.startsWith("http")) BitmapFactory.decodeFile(url, options)
                                 if (options.outWidth > 0 && options.outHeight > 0) options.outWidth.toFloat() / options.outHeight.toFloat() else 0.70f
                             }
-                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio).background(Color.Black)) {
-                                AsyncImage(model = ImageRequest.Builder(context).data(model).addHeader("Referer", readerReferer ?: "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(), onSuccess = { state ->
+                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio).background(Color.Black).clipToBounds()) {
+                                AsyncImage(model = ImageRequest.Builder(context).data(model).size(coil.size.Size.ORIGINAL).addHeader("Referer", readerReferer ?: "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
+                                    .pointerInput(url) {
+                                        detectTransformGestures { _, panChange, zoomChange, _ ->
+                                            zoom = (zoom * zoomChange).coerceIn(1f, 5f)
+                                            pan = if (zoom <= 1f) Offset.Zero else pan + panChange
+                                        }
+                                    }
+                                    .graphicsLayer(scaleX = zoom, scaleY = zoom, translationX = pan.x, translationY = pan.y),
+                                    onSuccess = { state ->
                                     val size = state.painter.intrinsicSize
                                     if (size.width > 0f && size.height > 0f) {
                                         val ratio = size.width / size.height
                                         if (imageRatios[index] != ratio) imageRatios = imageRatios + (index to ratio)
+                                        val widthPx = size.width.toInt()
+                                        val heightPx = size.height.toInt()
+                                        if (widthPx > 0 && heightPx > 0 && imageSizes[index] != (widthPx to heightPx)) {
+                                            imageSizes = imageSizes + (index to (widthPx to heightPx))
+                                        }
                                     }
                                 }, onError = { failedImages = failedImages + index })
                                 if (index in failedImages) Text("Не удалось загрузить изображение. Проверь интернет или выбери другую главу.", color = Color.White, modifier = Modifier.align(Alignment.Center).padding(20.dp))
@@ -251,7 +273,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 }
                             }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Страница ${index + 1}/${pages.size}", style = MaterialTheme.typography.labelSmall)
+                                Text("Страница ${index + 1}/${pages.size}" + (imageSizes[index]?.let { " · ${it.first}×${it.second} px" } ?: ""), style = MaterialTheme.typography.labelSmall)
                                 Spacer(Modifier.weight(1f))
                                 if (overlay) TextButton(enabled = index !in translating, onClick = {
                                     scope.launch {
