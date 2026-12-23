@@ -1,6 +1,7 @@
 package app.mangatranslate
 
 import android.os.Bundle
+import android.graphics.BitmapFactory
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -28,6 +29,8 @@ import androidx.compose.ui.platform.LocalContext
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.io.File
@@ -194,8 +197,15 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
                         pages.forEachIndexed { index, url ->
                             val model = if (url.startsWith("/")) File(url) else url
-                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.70f).background(Color.Black)) {
-                                AsyncImage(model = ImageRequest.Builder(context).data(model).addHeader("Referer", "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), contentDescription = "Страница ${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize(), onError = { failedImages = failedImages + index })
+                            val imageRatio = remember(url) {
+                                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                                BitmapFactory.decodeFile(if (url.startsWith("/")) url else null, options)
+                                if (options.outWidth > 0 && options.outHeight > 0) {
+                                    options.outWidth.toFloat() / options.outHeight.toFloat()
+                                } else 0.70f
+                            }
+                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio).background(Color.Black)) {
+                                AsyncImage(model = ImageRequest.Builder(context).data(model).addHeader("Referer", "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(), onError = { failedImages = failedImages + index })
                                 if (index in failedImages) Text("Не удалось загрузить изображение. Проверь интернет или выбери другую главу.", color = Color.White, modifier = Modifier.align(Alignment.Center).padding(20.dp))
                                 if (overlay) translationBlocks[index]?.forEach { block ->
                                     val x = maxWidth * block.x.coerceIn(0f, 0.98f)
@@ -254,9 +264,12 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             scope.launch {
                                 loading = true; error = ""
                                 try {
-                                    val dexAttempt = runCatching { MangaDex.search(query) }
-                                    val comickAttempt = runCatching { ComickApi.search(query) }
-                                    val pillAttempt = runCatching { MangaPillApi.search(query) }
+                                    val (dexAttempt, comickAttempt, pillAttempt) = coroutineScope {
+                                        val dex = async { runCatching { MangaDex.search(query) } }
+                                        val comick = async { runCatching { ComickApi.search(query) } }
+                                        val pill = async { runCatching { MangaPillApi.search(query) } }
+                                        Triple(dex.await(), comick.await(), pill.await())
+                                    }
                                     val dexResults = dexAttempt.getOrElse { emptyList() }
                                     val comickResults = comickAttempt.getOrElse { emptyList() }
                                     val pillResults = pillAttempt.getOrElse { emptyList() }
