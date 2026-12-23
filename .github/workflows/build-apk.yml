@@ -44,6 +44,8 @@ jobs:
           assert 'ComickApi.search' not in source and 'ComickApi.chapters' not in source and 'ComickApi.pages' not in source, "Unsupported Comick reader path remains"
           asura = Path("app/src/main/java/app/mangatranslate/AsuraScans.kt").read_text()
           assert 'Bitmap.CompressFormat.WEBP' in asura and 'image/webp' in asura, "Asura tile reconstruction must match upstream WEBP decoder"
+          assert 'paceImageRequests' in asura and 'response.code == 429 || response.code == 503' in asura, "Asura image CDN throttling/retry missing"
+          assert 'maxRequestsPerHost = 2' in asura, "Asura image concurrency is not bounded"
           assert 'tileCols' in asura and 'tileRows' in asura, "Asura tile metadata parsing missing"
           assert 'Theme.Material.NoActionBar' in manifest, "Android base theme is not dark"
           print("PASS static checks: Asura-only source, chapter counters, original image size, vertical scroll gestures, upstream tile format")
