@@ -38,6 +38,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 
 class MainActivity : ComponentActivity() {
@@ -227,7 +229,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     }
                                 }, onError = { failedImages = failedImages + index })
                                 if (index in failedImages) Text("Не удалось загрузить изображение. Проверь интернет или выбери другую главу.", color = Color.White, modifier = Modifier.align(Alignment.Center).padding(20.dp))
-                                if (false && overlay) translationBlocks[index]?.forEach { block ->
+                                if (false) translationBlocks[index]?.forEach { block ->
                                     val x = maxWidth * block.x.coerceIn(0f, 0.98f)
                                     val y = maxHeight * block.y.coerceIn(0f, 0.98f)
                                     val w = (maxWidth * block.width).coerceIn(30.dp, maxWidth)
@@ -240,7 +242,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Страница ${index + 1}/${pages.size}" + (imageSizes[index]?.let { " · ${it.first}×${it.second} px" } ?: ""), style = MaterialTheme.typography.labelSmall)
                                 Spacer(Modifier.weight(1f))
-                                if (false && overlay) TextButton(enabled = index !in translating, onClick = {
+                                if (false) TextButton(enabled = index !in translating, onClick = {
                                     scope.launch {
                                         translating = translating + index
                                         try {
@@ -290,9 +292,10 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     mangas = AsuraScansApi.search(query.trim())
                                     if (mangas.isEmpty()) error = "Asura Scans не нашёл произведений."
                                     else {
+                                        val gate = Semaphore(2)
                                         mangas.forEach { item ->
                                             launch {
-                                                val count = runCatching { AsuraScansApi.chapters(item).size }.getOrNull()
+                                                val count = runCatching { gate.withPermit { AsuraScansApi.chapters(item).size } }.getOrNull()
                                                 if (count != null) asuraChapterCounts = asuraChapterCounts + (item.id to count)
                                             }
                                         }
@@ -312,7 +315,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(manga.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                         Text("${asuraChapterCounts[manga.id]?.let { "$it глав" } ?: "главы…"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        if (false && selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) {
+                                        if (selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) {
                                             Text("${chapters.size} глав", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                         }
                                     }
@@ -381,9 +384,10 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     manhwaResults = AsuraScansApi.search(q)
                                     if (manhwaResults.isEmpty()) manhwaError = "Asura Scans не нашёл манхву."
                                     else {
+                                        val gate = Semaphore(2)
                                         manhwaResults.forEach { item ->
                                             launch {
-                                                val count = runCatching { AsuraScansApi.chapters(item).size }.getOrNull()
+                                                val count = runCatching { gate.withPermit { AsuraScansApi.chapters(item).size } }.getOrNull()
                                                 if (count != null) asuraChapterCounts = asuraChapterCounts + (item.id to count)
                                             }
                                         }
@@ -402,7 +406,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Text(item.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                                         Text("${asuraChapterCounts[item.id]?.let { "$it глав" } ?: "главы…"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                        if (false && selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
+                                        if (selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
                                             Text("${manhwaChapters.size} глав", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
                                         }
                                     }
