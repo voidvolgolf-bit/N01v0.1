@@ -86,6 +86,10 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
 
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
     fun openChapter(ch: ChapterItem) {
+        if (ch.source == "Comick") {
+            error = "Comick пока отдаёт только каталог и ссылки на главы. Прямое получение файлов страниц ещё не реализовано, поэтому браузер не открываю."
+            return
+        }
         if (ch.source == "MangaDex" && ch.externalUrl.isNotBlank()) {
             error = "У этой записи MangaDex есть только внешняя ссылка, но нет загруженных страниц. Попробуй эту серию в MangaPill или другую главу."
             return
@@ -262,7 +266,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         comickAttempt.exceptionOrNull()?.let { "Comick: ${it.message}" },
                                         pillAttempt.exceptionOrNull()?.let { "MangaPill: ${it.message}" }
                                     )
-                                    if (sourceErrors.isNotEmpty()) error = sourceErrors.joinToString("\\n")
+                                    if (sourceErrors.isNotEmpty()) error = sourceErrors.joinToString("\n")
                                     if (mangas.isEmpty() && anime.isEmpty() && error.isBlank()) error = "Ничего не найдено или источники временно недоступны."
                                 }
                                 catch (e: Exception) { error = e.message ?: "Ошибка поиска" }
