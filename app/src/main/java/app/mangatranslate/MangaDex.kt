@@ -272,5 +272,5 @@ object MangaPillApi {
         return urls.distinct()
     }
 
-    fun referer(chapterUrl: String): String = "$BASE/"
+    fun referer(chapterUrl: String): String = chapterUrl
 }
