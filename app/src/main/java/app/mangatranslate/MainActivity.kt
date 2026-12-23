@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import coil.ImageLoader
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
@@ -77,6 +78,11 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var reader by remember { mutableStateOf(false) }
     var language by remember { mutableStateOf("en") }
     val listState = rememberLazyListState()
+    val readerImageLoader = remember(context) {
+        ImageLoader.Builder(context)
+            .okHttpClient { AsuraScansApi.imageHttpClient() }
+            .build()
+    }
     var malLoading by remember { mutableStateOf(false) }
     var malError by remember { mutableStateOf("") }
     fun loadTopManhwa() {
@@ -220,7 +226,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 if (options.outWidth > 0 && options.outHeight > 0) options.outWidth.toFloat() / options.outHeight.toFloat() else 0.70f
                             }
                             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio).background(Color.Black)) {
-                                AsyncImage(model = ImageRequest.Builder(context).data(model).addHeader("Referer", readerReferer ?: "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(), onSuccess = { state ->
+                                AsyncImage(model = ImageRequest.Builder(context).data(model).addHeader("Referer", readerReferer ?: "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(), onSuccess = { state ->
                                     val size = state.painter.intrinsicSize
                                     if (size.width > 0f && size.height > 0f) {
                                         val ratio = size.width / size.height
