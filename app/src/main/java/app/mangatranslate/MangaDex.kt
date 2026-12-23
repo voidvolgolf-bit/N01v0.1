@@ -159,6 +159,32 @@ object ComickApi {
         }
     }
 
+    /**
+     * Resolve chapter page metadata through Comick's public chapter endpoint.
+     * Each md_images entry contains a b2key stored on Comick's image CDN.
+     */
+    suspend fun pages(chapterHid: String): List<String> {
+        require(chapterHid.matches(Regex("[A-Za-z0-9_-]+"))) { "Некорректный Comick chapter ID" }
+        val value = get("https://api.comick.dev/chapter/${URLEncoder.encode(chapterHid, "UTF-8")}").nextValue()
+        val root = value as? JSONObject ?: error("Comick вернул неожиданный формат данных главы")
+        val chapter = root.optJSONObject("chapter")
+            ?: root.optJSONObject("data")?.optJSONObject("pageProps")?.optJSONObject("chapter")
+            ?: root.optJSONObject("pageProps")?.optJSONObject("chapter")
+            ?: error("Comick не вернул метаданные главы")
+        val images = chapter.optJSONArray("md_images")
+            ?: error("Comick не вернул список изображений главы")
+        val urls = (0 until images.length()).mapNotNull { i ->
+            val image = images.optJSONObject(i) ?: return@mapNotNull null
+            val key = image.optString("b2key").trim().trimStart('/')
+            if (key.isBlank() || key.contains("..")) return@mapNotNull null
+            "https://meo.comick.pictures/$key"
+        }
+        if (urls.isEmpty()) error("В Comick не найдено изображений для этой главы")
+        return urls
+    }
+
+    fun referer(): String = "https://comick.dev/"
+
     suspend fun chapters(manga: MangaItem, language: String): List<ChapterItem> {
         val parts = manga.id.split("|", limit = 2)
         if (parts.size != 2) return emptyList()
