@@ -218,8 +218,10 @@ object MangaPillApi {
             val match = Regex("^/manga/(\\d+)/([a-zA-Z0-9-]+)").find(href) ?: return@mapNotNull null
             val id = match.groupValues[1] + "|" + match.groupValues[2]
             if (!seen.add(id)) return@mapNotNull null
-            val title = a.selectFirst("div.leading-tight, div.mt-3, h3, .font-black")?.text()
-                ?.takeIf { it.isNotBlank() } ?: a.attr("title").ifBlank { a.text() }
+            val card = a.parent()
+            val title = card?.selectFirst("div.mt-3.font-black.leading-tight.line-clamp-2, div.leading-tight, h3")
+                ?.text()?.takeIf { it.isNotBlank() }
+                ?: a.attr("title").ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }.ifBlank { a.text() }
             if (title.isBlank()) return@mapNotNull null
             val image = a.selectFirst("img")
             val cover = image?.let { it.attr("data-src").ifBlank { it.attr("src") } }.orEmpty()
