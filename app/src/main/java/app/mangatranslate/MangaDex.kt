@@ -81,6 +81,7 @@ object TenraiMangaSearch {
                 .addPathSegments("v1/manga")
                 .addQueryParameter("q", query.trim())
                 .addQueryParameter("limit", "20")
+                .addQueryParameter("type", "manga")
                 .addQueryParameter("sfw", "true")
                 .build()
             val request = Request.Builder().url(url)
@@ -201,19 +202,28 @@ object MangaDex {
     }
 
     suspend fun chapters(mangaId: String, language: String): List<ChapterItem> {
-        val lang = URLEncoder.encode(language, "UTF-8")
-        val json = get("https://api.mangadex.org/manga/$mangaId/feed?limit=100&translatedLanguage[]=$lang&order[chapter]=asc&includes[]=scanlation_group")
-        val data = json.optJSONArray("data") ?: return emptyList()
-        return (0 until data.length()).mapNotNull { i ->
-            val item = data.optJSONObject(i) ?: return@mapNotNull null
-            val attrs = item.optJSONObject("attributes") ?: JSONObject()
-            // MangaDex externalUrl chapters are catalogue links, not readable page chapters.
-            if (attrs.optString("externalUrl").isNotBlank()) return@mapNotNull null
-            val chapter = attrs.optString("chapter").takeUnless { it.isBlank() || it == "null" } ?: "?"
-            val name = attrs.optString("title").takeUnless { it == "null" }.orEmpty()
-            val title = "Chapter $chapter" + if (name.isNotBlank()) " — $name" else ""
-            ChapterItem(item.optString("id"), title, chapter, "")
+        suspend fun fetchFeed(lang: String?): List<ChapterItem> {
+            val url = okhttp3.HttpUrl.Builder()
+                .scheme("https").host("api.mangadex.org")
+                .addPathSegments("manga/$mangaId/feed")
+                .addQueryParameter("limit", "100")
+                .addQueryParameter("order[chapter]", "asc")
+                .addQueryParameter("includes[]", "scanlation_group")
+                .apply { if (!lang.isNullOrBlank()) addQueryParameter("translatedLanguage[]", lang) }
+                .build()
+            val data = get(url.toString()).optJSONArray("data") ?: return emptyList()
+            return (0 until data.length()).mapNotNull { i ->
+                val item = data.optJSONObject(i) ?: return@mapNotNull null
+                val attrs = item.optJSONObject("attributes") ?: JSONObject()
+                if (attrs.optString("externalUrl").isNotBlank()) return@mapNotNull null
+                val chapter = attrs.optString("chapter").takeUnless { it.isBlank() || it == "null" } ?: "?"
+                val name = attrs.optString("title").takeUnless { it == "null" }.orEmpty()
+                val title = "Chapter $chapter" + if (name.isNotBlank()) " — $name" else ""
+                ChapterItem(item.optString("id"), title, chapter, "")
+            }
         }
+        val preferred = fetchFeed(language)
+        return if (preferred.isNotEmpty()) preferred else fetchFeed(null)
     }
 
     suspend fun pages(chapterId: String): List<String> {
