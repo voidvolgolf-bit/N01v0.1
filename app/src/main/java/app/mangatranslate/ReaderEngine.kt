@@ -74,10 +74,10 @@ object ReaderEngine {
         }
     }
 
-    suspend fun translatePage(context: Context, pathOrUrl: String, target: String, source: String): Pair<Int, List<TranslationBlock>> {
+    suspend fun translatePage(context: Context, pathOrUrl: String, target: String, source: String, referer: String? = null): Pair<Int, List<TranslationBlock>> {
         val file = if (pathOrUrl.startsWith("http")) {
             val name = pathOrUrl.substringAfterLast('/').substringBefore('?').ifBlank { "page.jpg" }
-            download(context, pathOrUrl, File(context.cacheDir, name))
+            download(context, pathOrUrl, File(context.cacheDir, name), referer)
         } else File(pathOrUrl)
         val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: error("Не удалось открыть изображение")
         val image = InputImage.fromFilePath(context, Uri.fromFile(file))
