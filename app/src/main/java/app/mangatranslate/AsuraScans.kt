@@ -53,8 +53,13 @@ object AsuraScansApi {
     }
 
     suspend fun chapters(manga: MangaItem): List<ChapterItem> {
-        val path = manga.id.takeIf { it.startsWith("/") } ?: "/comics/${manga.id}"
-        val url = if (path.startsWith("http")) path else SITE + path
+        val rawId = manga.id
+        val url = when {
+            rawId.startsWith("https://") || rawId.startsWith("http://") -> rawId
+            rawId.startsWith("/") -> SITE + rawId
+            else -> "$SITE/comics/$rawId"
+        }
+        val path = url.removePrefix(SITE)
         val doc = Jsoup.parse(text(url, "text/html,application/xhtml+xml"), url)
         val raw = astroValue(doc, "chapters") ?: error("Asura Scans: список глав не найден")
         val root = raw as? JSONObject
@@ -63,7 +68,7 @@ object AsuraScansApi {
             root?.optJSONArray("chapters") != null -> root.optJSONArray("chapters")
             else -> null
         } ?: error("Asura Scans: неожиданный формат списка глав")
-        val slug = path.substringAfterLast("/")
+        val slug = path.substringBefore("/chapter/").substringAfterLast("/")
         return (0 until array.length()).mapNotNull { i ->
             val ch = array.optJSONObject(i) ?: return@mapNotNull null
             if (ch.optBoolean("is_premium") || ch.optBoolean("is_locked")) return@mapNotNull null
