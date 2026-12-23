@@ -5,6 +5,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Rect
 import okhttp3.OkHttpClient
+import okhttp3.Dispatcher
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.ResponseBody.Companion.asResponseBody
@@ -17,6 +18,7 @@ import org.json.JSONTokener
 import org.jsoup.Jsoup
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -93,9 +95,51 @@ object AsuraScansApi {
         }.reversed()
     }
 
-    fun imageHttpClient(): OkHttpClient = client.newBuilder()
-        .addInterceptor(::unscrambleImage)
-        .build()
+    // Respect Asura's image CDN rate limit: uncontrolled parallel Coil requests
+    // can cause most images in a chapter to fail.
+    private val lastImageRequestNanos = AtomicLong(0L)
+
+    private fun paceImageRequests(chain: Interceptor.Chain): okhttp3.Response {
+        while (true) {
+            val now = System.nanoTime()
+            val previous = lastImageRequestNanos.get()
+            val waitNanos = 950_000_000L - (now - previous)
+            if (waitNanos > 0) {
+                try {
+                    Thread.sleep(waitNanos / 1_000_000L, (waitNanos % 1_000_000L).toInt())
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw IOException("Загрузка страницы прервана")
+                }
+            }
+            if (lastImageRequestNanos.compareAndSet(previous, System.nanoTime())) break
+        }
+        var response = chain.proceed(chain.request())
+        var retries = 0
+        while ((response.code == 429 || response.code == 503) && retries < 2) {
+            response.close()
+            try { Thread.sleep(1200L * (retries + 1)) }
+            catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw IOException("Повторная загрузка страницы прервана")
+            }
+            response = chain.proceed(chain.request())
+            retries++
+        }
+        return response
+    }
+
+    fun imageHttpClient(): OkHttpClient {
+        val dispatcher = Dispatcher().apply {
+            maxRequests = 4
+            maxRequestsPerHost = 2
+        }
+        return client.newBuilder()
+            .dispatcher(dispatcher)
+            .addInterceptor(::paceImageRequests)
+            .addInterceptor(::unscrambleImage)
+            .build()
+    }
 
     private fun unscrambleImage(chain: Interceptor.Chain): okhttp3.Response {
         val request = chain.request()
