@@ -42,8 +42,8 @@ object ReaderEngine {
             var lastError: Exception? = null
             repeat(3) { attempt ->
                 try {
-                    val downloader = if (url.contains("#")) AsuraScansApi.imageHttpClient() else http
-            downloader.newCall(requestBuilder.build()).execute().use { response ->
+                            val downloader = if (url.contains("#")) AsuraScansApi.imageHttpClient() else http
+                    downloader.newCall(requestBuilder.build()).execute().use { response ->
                         if (!response.isSuccessful) error("HTTP ${response.code}")
                         val body = response.body ?: error("Пустой ответ сервера")
                         val type = body.contentType()?.type.orEmpty()
@@ -101,19 +101,20 @@ object ReaderEngine {
                 else -> TranslateLanguage.ENGLISH
             }
             val targetLang = if (target == "Русский") TranslateLanguage.RUSSIAN else TranslateLanguage.ENGLISH
-            translator = Translation.getClient(
+            val activeTranslator = Translation.getClient(
                 TranslatorOptions.Builder()
                     .setSourceLanguage(sourceLang)
                     .setTargetLanguage(targetLang)
                     .build()
             )
-            translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
+            translator = activeTranslator
+            activeTranslator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
             val blocks = mutableListOf<TranslationBlock>()
             for (block in recognized.textBlocks) {
                 val rect = block.boundingBox ?: continue
                 val raw = block.text.trim()
                 if (raw.isBlank()) continue
-                val translated = translator.translate(raw).awaitTask().trim()
+                val translated = activeTranslator.translate(raw).awaitTask().trim()
                 if (translated.isBlank()) continue
                 blocks += TranslationBlock(
                     translated,
