@@ -23,7 +23,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
@@ -31,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
 import coil.ImageLoader
+import coil.memory.MemoryCache
+import coil.disk.DiskCache
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
@@ -93,6 +94,9 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     val readerImageLoader = remember(context) {
         ImageLoader.Builder(context)
             .okHttpClient(AsuraScansApi.imageHttpClient())
+            .memoryCache { MemoryCache.Builder(context).maxSizePercent(0.20).build() }
+            .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("reader_images")).maxSizeBytes(250L * 1024 * 1024).build() }
+            .crossfade(false)
             .build()
     }
     var malLoading by remember { mutableStateOf(false) }
@@ -215,7 +219,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 if (options.outWidth > 0 && options.outHeight > 0) options.outWidth.toFloat() / options.outHeight.toFloat() else 0.70f
                             }
                             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio).background(Color.Black).clipToBounds()) {
-                                AsyncImage(model = ImageRequest.Builder(context).data(model).size(coil.size.Size.ORIGINAL).addHeader("Referer", readerReferer ?: "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                                AsyncImage(model = ImageRequest.Builder(context).data(model).size(coil.size.Size(2048, 8192)).crossfade(false).addHeader("Referer", readerReferer ?: "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
                                     onSuccess = { state ->
                                     val size = state.painter.intrinsicSize
                                     if (size.width > 0f && size.height > 0f) {
