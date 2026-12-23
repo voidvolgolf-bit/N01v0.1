@@ -253,14 +253,20 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         IconButton(enabled = query.isNotBlank() && !loading, onClick = {
                             scope.launch {
                                 loading = true; error = ""
-                                try { mangas = MangaDex.search(query); anime = AniListApi.search(query) }
+                                try {
+                                    val dexResults = runCatching { MangaDex.search(query) }.getOrElse { emptyList() }
+                                    val comickResults = runCatching { ComickApi.search(query) }.getOrElse { emptyList() }
+                                    mangas = dexResults + comickResults
+                                    anime = AniListApi.search(query)
+                                    if (mangas.isEmpty() && anime.isEmpty()) error = "Ничего не найдено или источники временно недоступны."
+                                }
                                 catch (e: Exception) { error = e.message ?: "Ошибка поиска" }
                                 loading = false
                             }
                         }) { Icon(Icons.Default.Search, null) }
                     }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Источники: MangaDex + AniList", style = MaterialTheme.typography.labelSmall)
+                        Text("Источники: MangaDex + Comick · аниме: AniList", style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { language = if (language == "en") "ru" else "en" }) { Text(if (language == "en") "Главы EN" else "Главы RU") }
                     }
@@ -270,20 +276,20 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         items(mangas, key = { it.id }) { manga ->
                             ListItem(
                                 headlineContent = { Text(manga.title, fontWeight = FontWeight.SemiBold) },
-                                supportingContent = { Text("MangaDex · Манга / манхва") },
+                                supportingContent = { Text("${manga.source} · Манга / манхва") },
                                 leadingContent = { AsyncImage(manga.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
                                 modifier = Modifier.clickable {
                                     selectedManga = manga
                                     scope.launch {
                                         loading = true
-                                        try { chapters = MangaDex.chapters(manga.id, language) }
+                                        try { chapters = if (manga.source == "Comick") ComickApi.chapters(manga, language) else MangaDex.chapters(manga.id, language) }
                                         catch (e: Exception) { error = e.message ?: "Не удалось загрузить главы" }
                                         loading = false
                                     }
                                 }
                             )
                             if (selectedManga?.id == manga.id) chapters.forEach { ch ->
-                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(if (ch.externalUrl.isNotBlank()) "Внешний источник · открыть" else "Нажмите, чтобы читать") }, leadingContent = { Icon(if (ch.externalUrl.isNotBlank()) Icons.Default.OpenInNew else Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
+                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(if (ch.externalUrl.startsWith("https://comick.dev/")) "Comick · открыть в читалке" else if (ch.externalUrl.isNotBlank()) "Внешний источник · открыть" else "MangaDex · читать") }, leadingContent = { Icon(if (ch.externalUrl.isNotBlank()) Icons.Default.OpenInNew else Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
                             }
                             HorizontalDivider()
                         }
