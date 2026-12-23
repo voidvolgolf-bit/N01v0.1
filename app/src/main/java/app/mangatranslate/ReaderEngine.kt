@@ -42,7 +42,8 @@ object ReaderEngine {
             var lastError: Exception? = null
             repeat(3) { attempt ->
                 try {
-                    http.newCall(requestBuilder.build()).execute().use { response ->
+                    val downloader = if (url.contains("#")) AsuraScansApi.imageHttpClient() else http
+            downloader.newCall(requestBuilder.build()).execute().use { response ->
                         if (!response.isSuccessful) error("HTTP ${response.code}")
                         val body = response.body ?: error("Пустой ответ сервера")
                         val type = body.contentType()?.type.orEmpty()
