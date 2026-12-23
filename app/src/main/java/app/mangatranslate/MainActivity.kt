@@ -116,6 +116,24 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         Spacer(Modifier.weight(1f))
                         IconButton(onClick = { autoScroll = !autoScroll; prefs.edit().putBoolean("autoscroll", autoScroll).apply() }) { Icon(if (autoScroll) Icons.Default.Pause else Icons.Default.PlayArrow, "Автопрокрутка") }
                     }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.End) {
+                        TextButton(enabled = pages.isNotEmpty() && !loading, onClick = {
+                            scope.launch {
+                                loading = true
+                                for (i in pages.indices) {
+                                    if (translationBlocks[i] == null) {
+                                        try {
+                                            translating = translating + i
+                                            val result = ReaderEngine.translatePage(context, pages[i], target, source)
+                                            translationBlocks = translationBlocks + (i to result.second)
+                                        } catch (e: Exception) { error = "Страница ${i + 1}: ${e.message}" }
+                                        translating = translating - i
+                                    }
+                                }
+                                loading = false
+                            }
+                        }) { Text("Перевести всю главу") }
+                    }
                     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
                     LaunchedEffect(autoScroll, speed, pages.size) {
