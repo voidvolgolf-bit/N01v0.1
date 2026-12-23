@@ -125,7 +125,7 @@ object AsuraScansApi {
                 canvas.drawBitmap(source, src, dst, null)
             }
             val buffer = Buffer()
-            output.compress(Bitmap.CompressFormat.WEBP, 100, buffer.outputStream())
+            output.compress(Bitmap.CompressFormat.PNG, 100, buffer.outputStream())
             output.recycle()
             return response.newBuilder()
                 .body(buffer.asResponseBody("image/webp".toMediaType()))
