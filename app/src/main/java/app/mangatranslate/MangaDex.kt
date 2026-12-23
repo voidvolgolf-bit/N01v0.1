@@ -8,7 +8,7 @@ import org.json.JSONObject
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
-data class MangaItem(val id: String, val title: String, val coverUrl: String = "")
+data class MangaItem(val id: String, val title: String, val coverUrl: String = "", val source: String = "MangaDex")
 data class ChapterItem(val id: String, val title: String, val chapter: String = "", val externalUrl: String = "")
 
 object MangaDex {
@@ -115,4 +115,70 @@ object AniListApi {
                 }
             }
         }
+}
+
+
+/**
+ * Comick catalog adapter. Reader pages are opened in the in-app WebView because
+ * Comick's public catalog API exposes reader metadata but its image delivery
+ * contract is not a stable documented direct-image endpoint.
+ */
+object ComickApi {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    private suspend fun get(url: String): org.json.JSONTokener =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val request = Request.Builder().url(url)
+                .header("Accept", "application/json")
+                .header("Referer", "https://comick.dev/")
+                .header("User-Agent", "MangaTranslate/1.0")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("Comick HTTP ${response.code}")
+                org.json.JSONTokener(response.body?.string() ?: "[]")
+            }
+        }
+
+    suspend fun search(query: String): List<MangaItem> {
+        val q = URLEncoder.encode(query, "UTF-8")
+        val value = get("https://api.comick.dev/v1.0/search/?q=$q&type=comic&page=1&limit=20&t=true&tachiyomi=true").nextValue()
+        val data = if (value is org.json.JSONArray) value else (value as? JSONObject)?.optJSONArray("data") ?: org.json.JSONArray()
+        return (0 until data.length()).mapNotNull { i ->
+            val item = data.optJSONObject(i) ?: return@mapNotNull null
+            val hid = item.optString("hid")
+            val slug = item.optString("slug")
+            val title = item.optString("title")
+            if (hid.isBlank() || slug.isBlank() || title.isBlank()) return@mapNotNull null
+            val cover = item.optString("cover_url")
+                .ifBlank { item.optJSONObject("cover")?.optString("medium").orEmpty() }
+                .ifBlank { item.optString("thumbnail") }
+            MangaItem("$hid|$slug", title, cover, "Comick")
+        }
+    }
+
+    suspend fun chapters(manga: MangaItem, language: String): List<ChapterItem> {
+        val parts = manga.id.split("|", limit = 2)
+        if (parts.size != 2) return emptyList()
+        val hid = URLEncoder.encode(parts[0], "UTF-8")
+        val slug = parts[1]
+        val lang = if (language == "ru") "ru" else "en"
+        val value = get("https://api.comick.dev/comic/$hid/chapters?lang=$lang&chap-order=1&limit=100&tachiyomi=true").nextValue()
+        val data = when (value) {
+            is JSONObject -> value.optJSONArray("chapters") ?: value.optJSONArray("data") ?: org.json.JSONArray()
+            is org.json.JSONArray -> value
+            else -> org.json.JSONArray()
+        }
+        return (0 until data.length()).mapNotNull { i ->
+            val ch = data.optJSONObject(i) ?: return@mapNotNull null
+            val chapterHid = ch.optString("hid")
+            if (chapterHid.isBlank()) return@mapNotNull null
+            val number = ch.optString("chap").ifBlank { "?" }
+            val name = ch.optString("title")
+            val title = "Chapter $number" + if (name.isNotBlank()) " — $name" else ""
+            ChapterItem(chapterHid, title, number, "https://comick.dev/comic/$slug/$chapterHid")
+        }.reversed()
+    }
 }
