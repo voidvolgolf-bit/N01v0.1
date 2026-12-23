@@ -86,31 +86,33 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
 
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
     fun openChapter(ch: ChapterItem) {
-        if (ch.externalUrl.isNotBlank()) {
-            error = "Эта глава размещена на внешнем сайте. Прямое получение страниц для неё пока не реализовано; сайт не будет открываться внутри приложения."
+        if (ch.source == "MangaDex" && ch.externalUrl.isNotBlank()) {
+            error = "У этой записи MangaDex есть только внешняя ссылка, но нет загруженных страниц. Попробуй эту серию в MangaPill или другую главу."
             return
         }
         scope.launch {
             loading = true
             error = ""
             readerTitle = ch.title
-            chapterId = ch.id
+            chapterId = ch.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
             reader = true
             translationBlocks = emptyMap()
             pages = emptyList()
             try {
-                val remotePages = MangaDex.pages(ch.id)
+                val remotePages = when (ch.source) {
+                    "MangaPill" -> MangaPillApi.pages(ch.externalUrl)
+                    else -> MangaDex.pages(ch.id)
+                }
                 if (remotePages.isEmpty()) {
-                    error = "Источник не вернул изображения этой главы. Попробуй другую главу или язык."
+                    error = "Источник не вернул прямые изображения страниц. Эта глава пока недоступна для локального чтения."
                 } else {
-                    // Download and validate every page before opening the local reader.
-                    val localPages = ReaderEngine.downloadChapter(context, ch.id, remotePages)
-                    if (localPages.size != remotePages.size ||
-                        localPages.any { !File(it).exists() || File(it).length() < 1024L }) {
+                    val referer = if (ch.source == "MangaPill") MangaPillApi.referer(ch.externalUrl) else null
+                    val localPages = ReaderEngine.downloadChapter(context, chapterId, remotePages, referer)
+                    if (localPages.size != remotePages.size || localPages.any { !File(it).exists() || File(it).length() < 1024L }) {
                         error = "Не все страницы удалось скачать. Глава не добавлена в библиотеку."
                     } else {
                         pages = localPages
-                        downloaded = downloaded + ch.id
+                        downloaded = downloaded + chapterId
                         saveSet("downloads", downloaded)
                     }
                 }
@@ -118,9 +120,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             } catch (e: Exception) {
                 error = e.message ?: "Не удалось получить и скачать страницы главы"
                 pages = emptyList()
-            } finally {
-                loading = false
-            }
+            } finally { loading = false }
         }
     }
 
@@ -251,7 +251,8 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 try {
                                     val dexResults = runCatching { MangaDex.search(query) }.getOrElse { emptyList() }
                                     val comickResults = runCatching { ComickApi.search(query) }.getOrElse { emptyList() }
-                                    mangas = dexResults + comickResults
+                                    val pillResults = runCatching { MangaPillApi.search(query) }.getOrElse { emptyList() }
+                                    mangas = dexResults + comickResults + pillResults
                                     anime = AniListApi.search(query)
                                     if (mangas.isEmpty() && anime.isEmpty()) error = "Ничего не найдено или источники временно недоступны."
                                 }
@@ -261,7 +262,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         }) { Icon(Icons.Default.Search, null) }
                     }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Чтение: MangaDex (сначала загрузка) · каталог: Comick · аниме: AniList", style = MaterialTheme.typography.labelSmall)
+                        Text("Источники: MangaDex · Comick · MangaPill (загрузка страниц)", style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { language = if (language == "en") "ru" else "en" }) { Text(if (language == "en") "Главы EN" else "Главы RU") }
                     }
@@ -277,14 +278,22 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     selectedManga = manga
                                     scope.launch {
                                         loading = true
-                                        try { chapters = if (manga.source == "Comick") ComickApi.chapters(manga, language) else MangaDex.chapters(manga.id, language) }
+                                        try { chapters = when (manga.source) {
+                                            "Comick" -> ComickApi.chapters(manga, language)
+                                            "MangaPill" -> MangaPillApi.chapters(manga)
+                                            else -> MangaDex.chapters(manga.id, language)
+                                        } }
                                         catch (e: Exception) { error = e.message ?: "Не удалось загрузить главы" }
                                         loading = false
                                     }
                                 }
                             )
                             if (selectedManga?.id == manga.id) chapters.forEach { ch ->
-                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(if (ch.externalUrl.isNotBlank()) "Нет прямых файлов страниц — пока недоступна" else "MangaDex · загрузить и читать офлайн") }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
+                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(when (ch.source) {
+                                "MangaPill" -> "MangaPill · скачать страницы и читать офлайн"
+                                "Comick" -> "Comick · прямые страницы пока не реализованы"
+                                else -> if (ch.externalUrl.isNotBlank()) "Внешняя ссылка MangaDex · нет файлов страниц" else "MangaDex · скачать и читать офлайн"
+                            }) }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
                             }
                             HorizontalDivider()
                         }
