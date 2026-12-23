@@ -113,22 +113,27 @@ object AsuraScansApi {
             if (tileW <= 0 || tileH <= 0 || tiles.length() != cols * rows) {
                 throw IOException("Некорректная схема плиток Asura Scans")
             }
-            val output = Bitmap.createBitmap(tileW * cols, tileH * rows, Bitmap.Config.ARGB_8888)
+            val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(output)
             for (index in 0 until tiles.length()) {
                 val destination = tiles.optInt(index, -1)
-                if (destination !in 0 until cols * rows) continue
-                val src = Rect((index % cols) * tileW, (index / cols) * tileH,
-                    (index % cols + 1) * tileW, (index / cols + 1) * tileH)
-                val dst = Rect((destination % cols) * tileW, (destination / cols) * tileH,
-                    (destination % cols + 1) * tileW, (destination / cols + 1) * tileH)
-                canvas.drawBitmap(source, src, dst, null)
+                if (destination !in 0 until cols * rows) throw IOException("Некорректный индекс плитки Asura Scans")
+                val srcLeft = (index % cols) * source.width / cols
+                val srcTop = (index / cols) * source.height / rows
+                val srcRight = (index % cols + 1) * source.width / cols
+                val srcBottom = (index / cols + 1) * source.height / rows
+                val dstLeft = (destination % cols) * source.width / cols
+                val dstTop = (destination / cols) * source.height / rows
+                val dstRight = (destination % cols + 1) * source.width / cols
+                val dstBottom = (destination / cols + 1) * source.height / rows
+                canvas.drawBitmap(source, Rect(srcLeft, srcTop, srcRight, srcBottom),
+                    Rect(dstLeft, dstTop, dstRight, dstBottom), null)
             }
             val buffer = Buffer()
             output.compress(Bitmap.CompressFormat.PNG, 100, buffer.outputStream())
             output.recycle()
             return response.newBuilder()
-                .body(buffer.asResponseBody("image/webp".toMediaType()))
+                .body(buffer.asResponseBody("image/png".toMediaType()))
                 .build()
         } finally { source.recycle() }
     }
