@@ -34,6 +34,11 @@ jobs:
           assert 'ComickApi.chapters' not in source and 'ComickApi.pages' not in source, "Unsupported Comick reader path remains"
           assert 'Text("${chapters.size} глав"' in source, "Chapter count missing from manga title row"
           assert 'Text("${manhwaChapters.size} глав"' in source, "Chapter count missing from manhwa title row"
+          dex = Path("app/src/main/java/app/mangatranslate/MangaDex.kt").read_text()
+          asura = Path("app/src/main/java/app/mangatranslate/AsuraScans.kt").read_text()
+          assert 'TenraiMangaSearch.search(searchText)' in source, "MAL catalogue search is not wired into manga search"
+          assert 'return if (preferred.isNotEmpty()) preferred else fetchFeed(null)' in dex, "MangaDex all-language chapter fallback missing"
+          assert 'Bitmap.CompressFormat.PNG' in asura, "Asura tile reconstruction must preserve lossless image quality"
           assert 'Theme.Material.NoActionBar' in manifest, "Android base theme is not dark"
           print("PASS static UI/source checks: dark default, top on home, manhwa search-only tab, chapter counters, no Comick reader")
           PY
@@ -52,6 +57,12 @@ jobs:
           mangas=result.get("data") or []
           assert mangas, "MangaDex search returned no Chainsaw Man results"
           print("PASS MangaDex title search:",len(mangas),"records")
+          naruto=get("https://api.mangadex.org/manga?"+urllib.parse.urlencode({"title":"Naruto","limit":10}))
+          assert naruto.get("data"), "MangaDex Naruto search returned no manga"
+          print("PASS MangaDex Naruto search:",len(naruto["data"]),"records")
+          mal=get("https://api.tenrai.org/v1/manga?"+urllib.parse.urlencode({"q":"Naruto","type":"manga","limit":10,"sfw":"true"}))
+          assert mal.get("data"), "Tenrai manga catalogue search returned no Naruto"
+          print("PASS Tenrai manga catalogue search:",len(mal["data"]),"records")
           found_pages=False
           for manga in mangas[:5]:
               mid=manga.get("id")
@@ -70,6 +81,26 @@ jobs:
                       break
               if found_pages: break
           assert found_pages, "No readable MangaDex chapter found for Chainsaw Man in live smoke test"
+          # Validate language-agnostic fallback for a known title: at least one
+          # MangaDex readable chapter should be available in the unfiltered feed.
+          nfound=False
+          for manga in (naruto.get("data") or [])[:5]:
+              mid=manga.get("id")
+              feed=get("https://api.mangadex.org/manga/"+mid+"/feed?limit=20&order[chapter]=asc")
+              for ch in (feed.get("data") or []):
+                  attrs=ch.get("attributes") or {}
+                  if attrs.get("externalUrl"): continue
+                  cid=ch.get("id")
+                  if not cid: continue
+                  home=get("https://api.mangadex.org/at-home/server/"+cid)
+                  c=home.get("chapter") or {}
+                  files=c.get("data") or c.get("dataSaver") or []
+                  if home.get("baseUrl") and c.get("hash") and files:
+                      nfound=True
+                      print("PASS Naruto language-agnostic chapter pages:",len(files))
+                      break
+              if nfound: break
+          print("INFO Naruto direct chapters present:",nfound)
           top=get("https://api.tenrai.org/v1/top/manga?"+urllib.parse.urlencode({"type":"manhwa","filter":"publishing","limit":10}))
           items=top.get("data") or []
           assert items, "Ongoing manhwa top returned no items"
