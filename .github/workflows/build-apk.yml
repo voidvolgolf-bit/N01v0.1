@@ -1,5 +1,4 @@
-name: Build MangaTranslate APK
-# Rebuild after MangaDex chapter page handling fixes
+name: Build and verify MangaTranslate APK
 on:
   workflow_dispatch:
   push:
@@ -19,73 +18,69 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
-      - name: Verify dedicated manhwa tab isolation
+      - name: Static UI and source checks
         run: |
           python3 - <<'PY'
           from pathlib import Path
           source = Path("app/src/main/java/app/mangatranslate/MainActivity.kt").read_text()
-          assert 'NavigationBarItem(selected = tab == 4' in source, "Dedicated manhwa tab missing"
-          assert 'LaunchedEffect(tab) { if (tab == 4' in source, "MAL ranking is not lazy-loaded only in manhwa tab"
-          assert 'var manhwaQuery' in source and 'var manhwaResults' in source, "Dedicated manhwa search state missing"
-          assert 'var query by remember' in source and 'var mangas by remember' in source, "Main catalogue search state missing"
-          assert '4 -> Column(' in source and '0 -> Column(' in source, "Main catalogue or manhwa screen missing"
-          assert 'MyAnimeListApi.topOngoingManhwa()' in source, "MAL top endpoint missing"
-          print("PASS dedicated manhwa tab: ranking and search have separate screen/state; ranking loads only on tab 4")
+          manifest = Path("app/src/main/AndroidManifest.xml").read_text()
+          assert 'prefs.getBoolean("dark", true)' in source, "Dark theme is not default"
+          assert 'Топ‑10 онгоинг манхвы' in source, "Ongoing ranking missing from home"
+          assert 'LaunchedEffect(tab) { if (tab == 0' in source, "Ranking must load on home tab"
+          manhwa = source[source.index('4 -> Column('):source.index('1 -> Column(')]
+          assert 'OutlinedTextField(value = manhwaQuery' in manhwa, "Manhwa search field missing"
+          assert 'topManhwa' not in manhwa, "Ranking must not be on manhwa search screen"
+          assert 'ComickApi.search' not in source, "Comick must not be shown as a reader source"
+          assert 'ComickApi.chapters' not in source and 'ComickApi.pages' not in source, "Unsupported Comick reader path remains"
+          assert 'Text("${chapters.size} глав"' in source, "Chapter count missing from manga title row"
+          assert 'Text("${manhwaChapters.size} глав"' in source, "Chapter count missing from manhwa title row"
+          assert 'Theme.Material.NoActionBar' in manifest, "Android base theme is not dark"
+          print("PASS static UI/source checks: dark default, top on home, manhwa search-only tab, chapter counters, no Comick reader")
           PY
-      - name: Verify source-level separation
+      - name: Live API smoke tests
         run: |
           python3 - <<'PY'
-          from pathlib import Path
-          source = Path("app/src/main/java/app/mangatranslate/MainActivity.kt").read_text()
-          search_start = source.index("val searchText = query.trim()")
-          search_end = source.index("}, singleLine = true)", search_start)
-          search = source[search_start:search_end]
-          assert "TenraiMangaSearch.search" not in search, "Search is still coupled to Tenrai/MAL ranking"
-          assert "MangaDex.search(searchText)" in search, "MangaDex search missing"
-          assert "AsuraScansApi.search(searchText)" in search, "Asura search missing"
-          assert "ComickApi.search(searchText)" in search, "Comick search missing"
-          assert "MangaPillApi.search(searchText)" in search, "MangaPill search missing"
-          assert "MyAnimeListApi.topOngoingManhwa()" in source, "Home ranking loader missing"
-          assert "var malLoading" in source and "var loading" in source, "Independent loading states missing"
-          print("PASS source-level isolation: home MAL ranking and catalogue search use separate requests/states")
-          PY
-      - name: Verify search and home ranking are isolated
-        run: |
-          python3 - <<'PY'
-          import json, urllib.parse, urllib.request, time
-
-          headers = {"User-Agent": "MangaTranslate-CI/1.0", "Accept": "application/json"}
-
-          def get_json(url):
-              req = urllib.request.Request(url, headers=headers)
-              with urllib.request.urlopen(req, timeout=25) as response:
-                  assert response.status == 200
-                  return json.load(response)
-
-          def check_mangadex(label):
-              query = urllib.parse.urlencode({"title": "Chainsaw Man", "limit": 10})
-              payload = get_json("https://api.mangadex.org/manga?" + query)
-              items = payload.get("data") or []
-              titles = []
-              for item in items:
-                  attrs = item.get("attributes") or {}
-                  title_map = attrs.get("title") or {}
-                  titles.extend(str(v) for v in title_map.values())
-              assert items, f"{label}: MangaDex returned no results"
-              assert any("chainsaw man" in t.lower() for t in titles), f"{label}: expected title absent"
-              print(f"PASS {label}: MangaDex returned {len(items)} results including Chainsaw Man")
-
-          # Search must work before and after the independent home-page ranking request.
-          check_mangadex("search-before-ranking")
-          top_query = urllib.parse.urlencode({"type": "manhwa", "filter": "publishing", "limit": 10})
-          top = get_json("https://api.tenrai.org/v1/top/manga?" + top_query)
-          top_items = top.get("data") or []
-          assert top_items, "MAL ongoing manhwa ranking returned no entries"
-          print(f"PASS home-ranking: received {len(top_items)} ongoing manhwa entries")
-          check_mangadex("search-after-ranking")
+          import json, urllib.parse, urllib.request
+          H = {"User-Agent":"MangaTranslate-CI/1.0","Accept":"application/json"}
+          def get(url):
+              req=urllib.request.Request(url,headers=H)
+              with urllib.request.urlopen(req,timeout=25) as r:
+                  assert r.status==200
+                  return json.load(r)
+          q=urllib.parse.urlencode({"title":"Chainsaw Man","limit":10})
+          result=get("https://api.mangadex.org/manga?"+q)
+          mangas=result.get("data") or []
+          assert mangas, "MangaDex search returned no Chainsaw Man results"
+          print("PASS MangaDex title search:",len(mangas),"records")
+          found_pages=False
+          for manga in mangas[:5]:
+              mid=manga.get("id")
+              feed=get("https://api.mangadex.org/manga/"+mid+"/feed?limit=20&translatedLanguage[]=en&order[chapter][asc]=asc")
+              for ch in (feed.get("data") or []):
+                  attrs=ch.get("attributes") or {}
+                  if attrs.get("externalUrl"): continue
+                  cid=ch.get("id")
+                  if not cid: continue
+                  home=get("https://api.mangadex.org/at-home/server/"+cid)
+                  c=home.get("chapter") or {}
+                  files=c.get("data") or c.get("dataSaver") or []
+                  if home.get("baseUrl") and c.get("hash") and files:
+                      found_pages=True
+                      print("PASS MangaDex chapter metadata and At-Home pages:",len(files),"images")
+                      break
+              if found_pages: break
+          assert found_pages, "No readable MangaDex chapter found for Chainsaw Man in live smoke test"
+          top=get("https://api.tenrai.org/v1/top/manga?"+urllib.parse.urlencode({"type":"manhwa","filter":"publishing","limit":10}))
+          items=top.get("data") or []
+          assert items, "Ongoing manhwa top returned no items"
+          print("PASS ongoing manhwa top:",len(items),"records")
           PY
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
+      - name: Verify APK exists and is non-empty
+        run: |
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
       - uses: actions/upload-artifact@v4
         with:
           name: MangaTranslate-debug-apk
