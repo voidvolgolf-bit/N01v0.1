@@ -32,7 +32,7 @@ object ReaderEngine {
             destination.parentFile?.mkdirs()
             val request = Request.Builder().url(url).build()
             http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("Не удалось скачать страницу: HTTP \${response.code}")
+                if (!response.isSuccessful) error("Не удалось скачать страницу: HTTP ${response.code}")
                 response.body?.byteStream()?.use { input -> FileOutputStream(destination).use { output -> input.copyTo(output) } }
             }
         }
