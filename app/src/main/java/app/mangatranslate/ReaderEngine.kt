@@ -72,7 +72,7 @@ object ReaderEngine {
         }
         val targetLang = if (target == "Русский") TranslateLanguage.RUSSIAN else TranslateLanguage.ENGLISH
         val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(sourceLang).setTargetLanguage(targetLang).build())
-        try {
+        return try {
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
             val blocks = mutableListOf<TranslationBlock>()
             for (block in recognized.textBlocks) {
