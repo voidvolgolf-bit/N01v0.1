@@ -1,0 +1,262 @@
+package app.mangatranslate
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalContext
+import coil.compose.AsyncImage
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.io.File
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { MangaTranslateApp(getSharedPreferences("manga_translate", MODE_PRIVATE)) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var dark by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
+    var target by remember { mutableStateOf(prefs.getString("target", "Русский") ?: "Русский") }
+    var source by remember { mutableStateOf(prefs.getString("source", "Japanese") ?: "Japanese") }
+    var overlay by remember { mutableStateOf(prefs.getBoolean("overlay", true)) }
+    var autoScroll by remember { mutableStateOf(prefs.getBoolean("autoscroll", false)) }
+    var speed by remember { mutableFloatStateOf(prefs.getFloat("speed", 30f)) }
+    var tab by remember { mutableIntStateOf(0) }
+    var query by remember { mutableStateOf("") }
+    var mangas by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
+    var anime by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
+    var selectedManga by remember { mutableStateOf<MangaItem?>(null) }
+    var readerTitle by remember { mutableStateOf("") }
+    var chapterId by remember { mutableStateOf("") }
+    var pages by remember { mutableStateOf<List<String>>(emptyList()) }
+    var loading by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var downloaded by remember { mutableStateOf(prefs.getStringSet("downloads", emptySet())?.toSet() ?: emptySet()) }
+    var bookmarks by remember { mutableStateOf(prefs.getStringSet("bookmarks", emptySet())?.toSet() ?: emptySet()) }
+    var translationBlocks by remember { mutableStateOf<Map<Int, List<TranslationBlock>>>(emptyMap()) }
+    var translating by remember { mutableStateOf<Set<Int>>(emptySet()) }
+    var reader by remember { mutableStateOf(false) }
+    var language by remember { mutableStateOf("en") }
+    val scroll = rememberScrollState()
+
+    fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
+    fun openChapter(ch: ChapterItem) {
+        scope.launch {
+            loading = true; error = ""; readerTitle = ch.title; chapterId = ch.id; reader = true; translationBlocks = emptyMap()
+            try { pages = MangaDex.pages(ch.id) }
+            catch (e: Exception) { error = e.message ?: "Не удалось загрузить главы"; pages = emptyList() }
+            loading = false
+        }
+    }
+
+    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(if (reader) readerTitle else "MangaTranslate", fontWeight = FontWeight.Bold) },
+                    navigationIcon = { if (reader) IconButton(onClick = { reader = false }) { Icon(Icons.Default.ArrowBack, "Назад") } },
+                    actions = {
+                        if (reader) IconButton(onClick = {
+                            val next = bookmarks.toMutableSet()
+                            if (chapterId in next) next.remove(chapterId) else next.add(chapterId)
+                            bookmarks = next; saveSet("bookmarks", next)
+                        }) { Icon(if (chapterId in bookmarks) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, "Закладка") }
+                        else IconButton(onClick = { tab = 3 }) { Icon(Icons.Default.Settings, "Настройки") }
+                    }
+                )
+            },
+            bottomBar = {
+                if (!reader) NavigationBar {
+                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Explore, null) }, label = { Text("Каталог") })
+                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Bookmarks, null) }, label = { Text("Закладки") })
+                    NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("Загрузки") })
+                    NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Настройки") })
+                }
+            }
+        ) { padding ->
+            if (reader) {
+                Column(Modifier.fillMaxSize().padding(padding)) {
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Перевод: ", style = MaterialTheme.typography.labelLarge)
+                        FilterChip(selected = target == "Русский", onClick = { target = "Русский"; prefs.edit().putString("target", target).apply(); translationBlocks = emptyMap() }, label = { Text("RU") })
+                        Spacer(Modifier.width(6.dp))
+                        FilterChip(selected = target == "English", onClick = { target = "English"; prefs.edit().putString("target", target).apply(); translationBlocks = emptyMap() }, label = { Text("EN") })
+                        Spacer(Modifier.weight(1f))
+                        IconButton(onClick = { autoScroll = !autoScroll; prefs.edit().putBoolean("autoscroll", autoScroll).apply() }) { Icon(if (autoScroll) Icons.Default.Pause else Icons.Default.PlayArrow, "Автопрокрутка") }
+                    }
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
+                    LaunchedEffect(autoScroll, speed, pages.size) {
+                        while (autoScroll && scroll.value < scroll.maxValue) {
+                            delay(50)
+                            scroll.animateScrollTo((scroll.value + (speed * 0.05f).toInt().coerceAtLeast(1)).coerceAtMost(scroll.maxValue))
+                        }
+                    }
+                    Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll)) {
+                        pages.forEachIndexed { index, url ->
+                            val model = if (url.startsWith("/")) File(url) else url
+                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.70f).background(Color.Black)) {
+                                AsyncImage(model = model, contentDescription = "Страница \${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                                if (overlay) translationBlocks[index]?.forEach { block ->
+                                    val x = maxWidth * block.x.coerceIn(0f, 0.98f)
+                                    val y = maxHeight * block.y.coerceIn(0f, 0.98f)
+                                    val w = (maxWidth * block.width).coerceIn(30.dp, maxWidth)
+                                    val h = (maxHeight * block.height).coerceIn(18.dp, maxHeight)
+                                    Box(Modifier.offset(x, y).width(w).height(h).background(Color(0xFFFDFBF2)), contentAlignment = Alignment.Center) {
+                                        Text(block.text, color = Color.Black, fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.Medium)
+                                    }
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Страница \${index + 1}/\${pages.size}", style = MaterialTheme.typography.labelSmall)
+                                Spacer(Modifier.weight(1f))
+                                if (overlay) TextButton(enabled = index !in translating, onClick = {
+                                    scope.launch {
+                                        translating = translating + index
+                                        try {
+                                            val result = ReaderEngine.translatePage(context, url, target, source)
+                                            translationBlocks = translationBlocks + (index to result.second)
+                                            if (result.first == 0) error = "На странице \${index + 1} текст не найден"
+                                        } catch (e: Exception) { error = "OCR/перевод: \${e.message}" }
+                                        translating = translating - index
+                                    }
+                                }) { Text(if (index in translating) "Перевожу…" else if (index in translationBlocks) "Обновить перевод" else "Перевести страницу") }
+                            }
+                        }
+                    }
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Скорость", style = MaterialTheme.typography.labelSmall)
+                        Slider(value = speed, onValueChange = { speed = it; prefs.edit().putFloat("speed", it).apply() }, valueRange = 5f..120f, modifier = Modifier.weight(1f))
+                        Text("\${speed.toInt()}", style = MaterialTheme.typography.labelSmall)
+                    }
+                    Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                        OutlinedButton(onClick = {
+                            scope.launch {
+                                loading = true
+                                try {
+                                    pages = ReaderEngine.downloadChapter(context, chapterId, pages)
+                                    downloaded = downloaded + chapterId; saveSet("downloads", downloaded)
+                                    error = "Глава сохранена для офлайн-чтения"
+                                } catch (e: Exception) { error = e.message ?: "Ошибка загрузки" }
+                                loading = false
+                            }
+                        }) { Icon(Icons.Default.Download, null); Spacer(Modifier.width(4.dp)); Text("Скачать главу") }
+                        OutlinedButton(onClick = { overlay = !overlay; prefs.edit().putBoolean("overlay", overlay).apply() }) { Text(if (overlay) "Скрыть перевод" else "Показать перевод") }
+                    }
+                }
+            } else when (tab) {
+                0 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
+                    OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Название манги или аниме") }, trailingIcon = {
+                        IconButton(enabled = query.isNotBlank() && !loading, onClick = {
+                            scope.launch {
+                                loading = true; error = ""
+                                try { mangas = MangaDex.search(query); anime = AniListApi.search(query) }
+                                catch (e: Exception) { error = e.message ?: "Ошибка поиска" }
+                                loading = false
+                            }
+                        }) { Icon(Icons.Default.Search, null) }
+                    }, singleLine = true)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Источники: MangaDex + AniList", style = MaterialTheme.typography.labelSmall)
+                        Spacer(Modifier.weight(1f))
+                        TextButton(onClick = { language = if (language == "en") "ru" else "en" }) { Text(if (language == "en") "Главы EN" else "Главы RU") }
+                    }
+                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                    LazyColumn {
+                        items(mangas, key = { it.id }) { manga ->
+                            ListItem(
+                                headlineContent = { Text(manga.title, fontWeight = FontWeight.SemiBold) },
+                                supportingContent = { Text("MangaDex · Манга / манхва") },
+                                leadingContent = { AsyncImage(manga.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
+                                modifier = Modifier.clickable {
+                                    selectedManga = manga
+                                    scope.launch {
+                                        loading = true
+                                        try { chapters = MangaDex.chapters(manga.id, language) }
+                                        catch (e: Exception) { error = e.message ?: "Не удалось загрузить главы" }
+                                        loading = false
+                                    }
+                                }
+                            )
+                            if (selectedManga?.id == manga.id) chapters.forEach { ch ->
+                                ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text("Нажмите, чтобы читать") }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
+                            }
+                            HorizontalDivider()
+                        }
+                        if (anime.isNotEmpty()) item { Text("Аниме · AniList", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(12.dp)) }
+                        items(anime) { item -> ListItem(headlineContent = { Text(item.first) }, supportingContent = { Text(item.second) }, leadingContent = { Icon(Icons.Default.LiveTv, null) }) }
+                    }
+                }
+                1 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                    Text("Закладки", style = MaterialTheme.typography.titleLarge)
+                    if (bookmarks.isEmpty()) Text("Здесь будут сохранённые главы.")
+                    else bookmarks.forEach { id ->
+                        ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Сохранённая закладка") }, leadingContent = { Icon(Icons.Default.Bookmark, null) }, trailingContent = { IconButton(onClick = { bookmarks = bookmarks - id; saveSet("bookmarks", bookmarks) }) { Icon(Icons.Default.Delete, null) } })
+                    }
+                }
+                2 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
+                    Text("Загрузки", style = MaterialTheme.typography.titleLarge)
+                    if (downloaded.isEmpty()) Text("Скачанных глав пока нет.")
+                    downloaded.forEach { id ->
+                        ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Доступна офлайн") }, leadingContent = { Icon(Icons.Default.DownloadDone, null) }, trailingContent = { IconButton(onClick = {
+                            File(context.filesDir, "chapters/$id").deleteRecursively()
+                            downloaded = downloaded - id; saveSet("downloads", downloaded)
+                        }) { Icon(Icons.Default.Delete, null) } })
+                    }
+                }
+                else -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState())) {
+                    Text("Настройки", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    SettingSwitch("Тёмная тема", dark) { dark = it; prefs.edit().putBoolean("dark", it).apply() }
+                    SettingSwitch("Перевод поверх изображения", overlay) { overlay = it; prefs.edit().putBoolean("overlay", it).apply() }
+                    SettingSwitch("Автопрокрутка в читалке", autoScroll) { autoScroll = it; prefs.edit().putBoolean("autoscroll", it).apply() }
+                    Text("Скорость автопрокрутки: \${speed.toInt()}", modifier = Modifier.padding(top = 12.dp))
+                    Slider(value = speed, onValueChange = { speed = it; prefs.edit().putFloat("speed", it).apply() }, valueRange = 5f..120f)
+                    Text("Язык оригинала для OCR", modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+                    listOf("Japanese", "Korean", "Chinese", "English").forEach { lang -> FilterChip(selected = source == lang, onClick = { source = lang; prefs.edit().putString("source", lang).apply() }, label = { Text(lang) }) }
+                    Text("Язык перевода", modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
+                    Row {
+                        FilterChip(selected = target == "Русский", onClick = { target = "Русский"; prefs.edit().putString("target", target).apply() }, label = { Text("Русский") })
+                        Spacer(Modifier.width(8.dp))
+                        FilterChip(selected = target == "English", onClick = { target = "English"; prefs.edit().putString("target", target).apply() }, label = { Text("English") })
+                    }
+                    Text("Распознавание и перевод выполняются на устройстве через ML Kit. При первом запуске языковые модели загружаются из интернета.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 16.dp))
+                    Text("Версия 1.0.0 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, modifier = Modifier.weight(1f))
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
