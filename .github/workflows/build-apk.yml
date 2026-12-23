@@ -19,6 +19,19 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Verify dedicated manhwa tab isolation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("app/src/main/java/app/mangatranslate/MainActivity.kt").read_text()
+          assert 'NavigationBarItem(selected = tab == 4' in source, "Dedicated manhwa tab missing"
+          assert 'LaunchedEffect(tab) { if (tab == 4' in source, "MAL ranking is not lazy-loaded only in manhwa tab"
+          assert 'var manhwaQuery' in source and 'var manhwaResults' in source, "Dedicated manhwa search state missing"
+          assert 'var query by remember' in source and 'var mangas by remember' in source, "Main catalogue search state missing"
+          assert '4 -> Column(' in source and '0 -> Column(' in source, "Main catalogue or manhwa screen missing"
+          assert 'MyAnimeListApi.topOngoingManhwa()' in source, "MAL top endpoint missing"
+          print("PASS dedicated manhwa tab: ranking and search have separate screen/state; ranking loads only on tab 4")
+          PY
       - name: Verify source-level separation
         run: |
           python3 - <<'PY'
