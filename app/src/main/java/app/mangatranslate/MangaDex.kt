@@ -25,7 +25,7 @@ object MyAnimeListApi {
             for (attempt in 0..3) {
                 try {
                     val request = Request.Builder()
-                        .url("https://api.jikan.moe/v4/top/manga?type=manhwa&filter=publishing&limit=10")
+                        .url("https://api.tenrai.org/v1/top/manga?type=manhwa&filter=publishing&limit=10")
                         .header("User-Agent", "MangaTranslate/1.0 (Android)")
                         .build()
                     client.newCall(request).execute().use { response ->
@@ -34,9 +34,9 @@ object MyAnimeListApi {
                                 kotlinx.coroutines.delay(1200L * (attempt + 1))
                                 return@use null
                             }
-                            error("MAL временно ограничил запросы (HTTP ${response.code})")
+                            error("Сервис рейтинга временно ограничил запросы (HTTP ${response.code})")
                         }
-                        if (!response.isSuccessful) error("MAL/Jikan HTTP ${response.code}")
+                        if (!response.isSuccessful) error("MAL API HTTP ${response.code}")
                         val data = JSONObject(response.body?.string() ?: "{}").optJSONArray("data")
                             ?: error("MAL вернул пустой ответ")
                         return@withContext (0 until minOf(data.length(), 10)).mapNotNull { i ->
