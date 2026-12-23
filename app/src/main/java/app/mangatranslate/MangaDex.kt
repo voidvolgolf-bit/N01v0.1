@@ -14,35 +14,52 @@ data class TopManhwaItem(val malId: Int, val title: String, val coverUrl: String
 
 object MyAnimeListApi {
     private val client = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .build()
 
     suspend fun topOngoingManhwa(): List<TopManhwaItem> =
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            val request = Request.Builder()
-                .url("https://api.jikan.moe/v4/top/manga?type=manhwa&filter=publishing&limit=10")
-                .header("User-Agent", "MangaTranslate/1.0")
-                .build()
-            client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("MyAnimeList/Jikan HTTP ${response.code}")
-                val data = JSONObject(response.body?.string() ?: "{}").optJSONArray("data")
-                    ?: return@withContext emptyList()
-                (0 until minOf(data.length(), 10)).mapNotNull { i ->
-                    val item = data.optJSONObject(i) ?: return@mapNotNull null
-                    val images = item.optJSONObject("images")?.optJSONObject("jpg")
-                        ?: item.optJSONObject("images")?.optJSONObject("webp")
-                    val cover = images?.optString("large_image_url").orEmpty()
-                        .ifBlank { images?.optString("image_url").orEmpty() }
-                    TopManhwaItem(
-                        item.optInt("mal_id"),
-                        item.optString("title").ifBlank { item.optString("title_english") },
-                        cover,
-                        item.optDouble("score", 0.0),
-                        item.optString("url")
-                    )
+            var lastError: Exception? = null
+            for (attempt in 0..3) {
+                try {
+                    val request = Request.Builder()
+                        .url("https://api.jikan.moe/v4/top/manga?type=manhwa&filter=publishing&limit=10")
+                        .header("User-Agent", "MangaTranslate/1.0 (Android)")
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (response.code == 429 || response.code == 503) {
+                            if (attempt < 3) {
+                                kotlinx.coroutines.delay(1200L * (attempt + 1))
+                                return@use null
+                            }
+                            error("MAL временно ограничил запросы (HTTP ${response.code})")
+                        }
+                        if (!response.isSuccessful) error("MAL/Jikan HTTP ${response.code}")
+                        val data = JSONObject(response.body?.string() ?: "{}").optJSONArray("data")
+                            ?: error("MAL вернул пустой ответ")
+                        return@withContext (0 until minOf(data.length(), 10)).mapNotNull { i ->
+                            val item = data.optJSONObject(i) ?: return@mapNotNull null
+                            val images = item.optJSONObject("images")?.optJSONObject("jpg")
+                                ?: item.optJSONObject("images")?.optJSONObject("webp")
+                            val cover = images?.optString("large_image_url").orEmpty()
+                                .ifBlank { images?.optString("image_url").orEmpty() }
+                            TopManhwaItem(
+                                item.optInt("mal_id"),
+                                item.optString("title").ifBlank { item.optString("title_english") },
+                                cover,
+                                item.optDouble("score", 0.0),
+                                item.optString("url")
+                            )
+                        }
+                    }
+                } catch (e: Exception) {
+                    lastError = e
+                    if (attempt < 3) kotlinx.coroutines.delay(1000L * (attempt + 1))
                 }
             }
+            throw IllegalStateException(lastError?.message ?: "Не удалось получить рейтинг MAL", lastError)
         }
 }
 
@@ -99,13 +116,12 @@ object MangaDex {
         return (0 until data.length()).mapNotNull { i ->
             val item = data.optJSONObject(i) ?: return@mapNotNull null
             val attrs = item.optJSONObject("attributes") ?: JSONObject()
-            val chapter = attrs.optString("chapter", "")
-            val name = attrs.optString("title", "")
-            val title = listOf(
-                if (chapter.isNotBlank()) "Chapter $chapter" else "Chapter",
-                name
-            ).filter { it.isNotBlank() }.joinToString(" — ")
-            ChapterItem(item.optString("id"), title, chapter, attrs.optString("externalUrl", ""))
+            // MangaDex externalUrl chapters are catalogue links, not readable page chapters.
+            if (attrs.optString("externalUrl").isNotBlank()) return@mapNotNull null
+            val chapter = attrs.optString("chapter").takeUnless { it.isBlank() || it == "null" } ?: "?"
+            val name = attrs.optString("title").takeUnless { it == "null" }.orEmpty()
+            val title = "Chapter $chapter" + if (name.isNotBlank()) " — $name" else ""
+            ChapterItem(item.optString("id"), title, chapter, "")
         }
     }
 
