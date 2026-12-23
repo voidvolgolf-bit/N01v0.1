@@ -210,7 +210,7 @@ object MangaPillApi {
         }
 
     suspend fun search(query: String): List<MangaItem> {
-        val url = "$BASE/search?q=" + URLEncoder.encode(query, "UTF-8")
+        val url = "$BASE/search?page=1&q=" + URLEncoder.encode(query, "UTF-8") + "&type=&status="
         val doc = html(url)
         val seen = linkedSetOf<String>()
         return doc.select("a[href^=/manga/]").mapNotNull { a ->
@@ -218,7 +218,7 @@ object MangaPillApi {
             val match = Regex("^/manga/(\\d+)/([a-zA-Z0-9-]+)").find(href) ?: return@mapNotNull null
             val id = match.groupValues[1] + "|" + match.groupValues[2]
             if (!seen.add(id)) return@mapNotNull null
-            val title = a.selectFirst("div.mt-3, h3, .font-black")?.text()
+            val title = a.selectFirst("div.leading-tight, div.mt-3, h3, .font-black")?.text()
                 ?.takeIf { it.isNotBlank() } ?: a.attr("title").ifBlank { a.text() }
             if (title.isBlank()) return@mapNotNull null
             val image = a.selectFirst("img")
@@ -231,7 +231,7 @@ object MangaPillApi {
         val parts = manga.id.split("|", limit = 2)
         if (parts.size != 2) return emptyList()
         val doc = html("$BASE/manga/${parts[0]}/${parts[1]}")
-        return doc.select("#chapters a[href^=/chapters/]").mapNotNull { a ->
+        return doc.select("#chapters [data-filter-list] a[href^=/chapters/], #chapters a[href^=/chapters/]").mapNotNull { a ->
             val href = a.attr("href")
             val title = a.text().trim()
             if (href.isBlank() || title.isBlank()) return@mapNotNull null
@@ -243,7 +243,7 @@ object MangaPillApi {
 
     suspend fun pages(chapterUrl: String): List<String> {
         val doc = html(chapterUrl)
-        val urls = doc.select("img.js-page").mapNotNull { img ->
+        val urls = doc.select("img.js-page, picture img").mapNotNull { img ->
             val value = img.attr("data-src").ifBlank { img.attr("src") }
             if (value.isBlank() || value.startsWith("data:")) null
             else img.absUrl(if (img.hasAttr("data-src")) "data-src" else "src")
@@ -251,5 +251,5 @@ object MangaPillApi {
         return urls.distinct()
     }
 
-    fun referer(chapterUrl: String): String = chapterUrl
+    fun referer(chapterUrl: String): String = "$BASE/"
 }
