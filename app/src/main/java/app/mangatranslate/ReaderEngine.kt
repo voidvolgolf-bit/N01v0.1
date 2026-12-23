@@ -32,7 +32,8 @@ object ReaderEngine {
             destination.parentFile?.mkdirs()
             val requestBuilder = Request.Builder()
                 .url(url)
-                .header("User-Agent", "MangaTranslate/1.1")
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 10; SM-G960F) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36")
+                .header("Accept-Language", "en-US,en;q=0.9")
                 .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
             when {
                 !referer.isNullOrBlank() -> requestBuilder.header("Referer", referer)
