@@ -10,6 +10,41 @@ import java.util.concurrent.TimeUnit
 
 data class MangaItem(val id: String, val title: String, val coverUrl: String = "", val source: String = "MangaDex")
 data class ChapterItem(val id: String, val title: String, val chapter: String = "", val externalUrl: String = "", val source: String = "MangaDex")
+data class TopManhwaItem(val malId: Int, val title: String, val coverUrl: String, val score: Double, val malUrl: String)
+
+object MyAnimeListApi {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun topOngoingManhwa(): List<TopManhwaItem> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val request = Request.Builder()
+                .url("https://api.jikan.moe/v4/top/manga?type=manhwa&filter=publishing&limit=10")
+                .header("User-Agent", "MangaTranslate/1.0")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("MyAnimeList/Jikan HTTP ${response.code}")
+                val data = JSONObject(response.body?.string() ?: "{}").optJSONArray("data")
+                    ?: return@withContext emptyList()
+                (0 until minOf(data.length(), 10)).mapNotNull { i ->
+                    val item = data.optJSONObject(i) ?: return@mapNotNull null
+                    val images = item.optJSONObject("images")?.optJSONObject("jpg")
+                        ?: item.optJSONObject("images")?.optJSONObject("webp")
+                    val cover = images?.optString("large_image_url").orEmpty()
+                        .ifBlank { images?.optString("image_url").orEmpty() }
+                    TopManhwaItem(
+                        item.optInt("mal_id"),
+                        item.optString("title").ifBlank { item.optString("title_english") },
+                        cover,
+                        item.optDouble("score", 0.0),
+                        item.optString("url")
+                    )
+                }
+            }
+        }
+}
 
 object MangaDex {
     private val client = OkHttpClient.Builder()
