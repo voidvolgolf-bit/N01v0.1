@@ -178,7 +178,7 @@ object ComickApi {
             val number = ch.optString("chap").ifBlank { "?" }
             val name = ch.optString("title")
             val title = "Chapter $number" + if (name.isNotBlank()) " — $name" else ""
-            ChapterItem(chapterHid, title, number, "https://comick.dev/comic/$slug/$chapterHid")
+            ChapterItem(chapterHid, title, number, "https://comick.dev/comic/$slug/$chapterHid-chapter-$number")
         }.reversed()
     }
 }
