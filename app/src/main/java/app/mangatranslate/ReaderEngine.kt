@@ -2,7 +2,6 @@ package app.mangatranslate
 
 import android.content.Context
 import android.graphics.BitmapFactory
-import android.net.Uri
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -18,6 +17,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -76,45 +76,59 @@ object ReaderEngine {
 
     suspend fun translatePage(context: Context, pathOrUrl: String, target: String, source: String, referer: String? = null): Pair<Int, List<TranslationBlock>> {
         val file = if (pathOrUrl.startsWith("http")) {
-            val name = pathOrUrl.substringAfterLast('/').substringBefore('?').ifBlank { "page.jpg" }
-            download(context, pathOrUrl, File(context.cacheDir, name), referer)
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(pathOrUrl.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it) }
+            download(context, pathOrUrl, File(context.cacheDir, "ocr_$digest.img"), referer)
         } else File(pathOrUrl)
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: error("Не удалось открыть изображение")
-        val image = InputImage.fromFilePath(context, Uri.fromFile(file))
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+            ?: error("Не удалось декодировать изображение страницы")
         val recognizer = when (source) {
             "Japanese" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
             "Chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
             "Korean" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
             else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         }
-        val recognized = suspendCancellableCoroutine<Text> { continuation ->
-            recognizer.process(image).addOnSuccessListener { continuation.resume(it) }
-                .addOnFailureListener { continuation.resumeWithException(it) }
-        }
-        val sourceLang = when (source) {
-            "Japanese" -> TranslateLanguage.JAPANESE
-            "Chinese" -> TranslateLanguage.CHINESE
-            "Korean" -> TranslateLanguage.KOREAN
-            else -> TranslateLanguage.ENGLISH
-        }
-        val targetLang = if (target == "Русский") TranslateLanguage.RUSSIAN else TranslateLanguage.ENGLISH
-        val translator = Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(sourceLang).setTargetLanguage(targetLang).build())
-        return try {
+        var translator: com.google.mlkit.nl.translate.Translator? = null
+        try {
+            val recognized = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
+            if (recognized.textBlocks.isEmpty()) return 0 to emptyList()
+            val sourceLang = when (source) {
+                "Japanese" -> TranslateLanguage.JAPANESE
+                "Chinese" -> TranslateLanguage.CHINESE
+                "Korean" -> TranslateLanguage.KOREAN
+                else -> TranslateLanguage.ENGLISH
+            }
+            val targetLang = if (target == "Русский") TranslateLanguage.RUSSIAN else TranslateLanguage.ENGLISH
+            translator = Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(sourceLang)
+                    .setTargetLanguage(targetLang)
+                    .build()
+            )
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitTask()
             val blocks = mutableListOf<TranslationBlock>()
             for (block in recognized.textBlocks) {
                 val rect = block.boundingBox ?: continue
                 val raw = block.text.trim()
                 if (raw.isBlank()) continue
-                val translated = translator.translate(raw).awaitTask()
-                blocks += TranslationBlock(translated, rect.left.toFloat() / bitmap.width, rect.top.toFloat() / bitmap.height,
-                    rect.width().toFloat() / bitmap.width, rect.height().toFloat() / bitmap.height)
+                val translated = translator.translate(raw).awaitTask().trim()
+                if (translated.isBlank()) continue
+                blocks += TranslationBlock(
+                    translated,
+                    (rect.left.toFloat() / bitmap.width).coerceIn(0f, 1f),
+                    (rect.top.toFloat() / bitmap.height).coerceIn(0f, 1f),
+                    (rect.width().toFloat() / bitmap.width).coerceIn(0f, 1f),
+                    (rect.height().toFloat() / bitmap.height).coerceIn(0f, 1f)
+                )
             }
-            bitmap.recycle()
             blocks.size to blocks
+        } catch (e: Exception) {
+            throw IllegalStateException("Ошибка распознавания/перевода: ${e.message ?: e.javaClass.simpleName}", e)
         } finally {
+            translator?.close()
             recognizer.close()
-            translator.close()
+            bitmap.recycle()
         }
     }
 }
