@@ -91,7 +91,10 @@ object MangaDex {
             val title = titleObj.optString("en")
                 .ifBlank { titleObj.optString("ja-ro") }
                 .ifBlank { titleObj.optString("ja") }
-                .ifBlank { "Untitled" }
+                .ifBlank {
+                    val keys = titleObj.keys()
+                    if (keys.hasNext()) titleObj.optString(keys.next()) else "Untitled"
+                }
             var cover = ""
             val rels = item.optJSONArray("relationships")
             if (rels != null) {
