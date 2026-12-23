@@ -471,19 +471,9 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 else -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState())) {
                     Text("Настройки", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     SettingSwitch("Тёмная тема", dark) { dark = it; prefs.edit().putBoolean("dark", it).apply() }
-                    SettingSwitch("Перевод поверх изображения", overlay) { overlay = it; prefs.edit().putBoolean("overlay", it).apply() }
                     SettingSwitch("Автопрокрутка в читалке", autoScroll) { autoScroll = it; prefs.edit().putBoolean("autoscroll", it).apply() }
                     Text("Скорость автопрокрутки: ${speed.toInt()}", modifier = Modifier.padding(top = 12.dp))
                     Slider(value = speed, onValueChange = { speed = it; prefs.edit().putFloat("speed", it).apply() }, valueRange = 5f..120f)
-                    Text("Язык оригинала для OCR", modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
-                    listOf("Japanese", "Korean", "Chinese", "English").forEach { lang -> FilterChip(selected = source == lang, onClick = { source = lang; prefs.edit().putString("source", lang).apply() }, label = { Text(lang) }) }
-                    Text("Язык перевода", modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
-                    Row {
-                        FilterChip(selected = target == "Русский", onClick = { target = "Русский"; prefs.edit().putString("target", target).apply() }, label = { Text("Русский") })
-                        Spacer(Modifier.width(8.dp))
-                        FilterChip(selected = target == "English", onClick = { target = "English"; prefs.edit().putString("target", target).apply() }, label = { Text("English") })
-                    }
-                    Text("Распознавание и перевод выполняются на устройстве через ML Kit. При первом запуске языковые модели загружаются из интернета.", style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 16.dp))
                     Text("Версия 1.0.0 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
                 }
             }
