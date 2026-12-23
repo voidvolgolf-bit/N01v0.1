@@ -9,7 +9,7 @@ import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 data class MangaItem(val id: String, val title: String, val coverUrl: String = "")
-data class ChapterItem(val id: String, val title: String, val chapter: String = "")
+data class ChapterItem(val id: String, val title: String, val chapter: String = "", val externalUrl: String = "")
 
 object MangaDex {
     private val client = OkHttpClient.Builder()
@@ -70,7 +70,7 @@ object MangaDex {
                 if (chapter.isNotBlank()) "Chapter $chapter" else "Chapter",
                 name
             ).filter { it.isNotBlank() }.joinToString(" — ")
-            ChapterItem(item.optString("id"), title, chapter)
+            ChapterItem(item.optString("id"), title, chapter, attrs.optString("externalUrl", ""))
         }
     }
 
@@ -79,9 +79,11 @@ object MangaDex {
         val base = json.optString("baseUrl")
         val chapter = json.optJSONObject("chapter") ?: JSONObject()
         val hash = chapter.optString("hash")
-        val files = chapter.optJSONArray("data") ?: return emptyList()
+        val files = chapter.optJSONArray("data") ?: chapter.optJSONArray("dataSaver")
+        if (base.isBlank() || hash.isBlank() || files == null || files.length() == 0) return emptyList()
+        val folder = if (chapter.optJSONArray("data") != null) "data" else "data-saver"
         return (0 until files.length()).map { i ->
-            "$base/data/$hash/${files.getString(i)}"
+            "$base/$folder/$hash/${files.getString(i)}"
         }
     }
 }
