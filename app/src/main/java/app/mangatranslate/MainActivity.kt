@@ -329,11 +329,11 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     // The ranking uses Tenrai; search never calls that host.
                                     val attempts = coroutineScope {
                                         val dex = async { runCatching { kotlinx.coroutines.withTimeout(15000) { MangaDex.search(searchText) } } }
-                                        val asura = async { runCatching { kotlinx.coroutines.withTimeout(15000) { AsuraScansApi.search(searchText) } } }
                                         val pill = async { runCatching { kotlinx.coroutines.withTimeout(15000) { MangaPillApi.search(searchText) } } }
-                                        listOf(dex.await(), asura.await(), pill.await())
+                                        val tenrai = async { runCatching { kotlinx.coroutines.withTimeout(15000) { TenraiMangaSearch.search(searchText) } } }
+                                        listOf(dex.await(), pill.await(), tenrai.await())
                                     }
-                                    val labels = listOf("MangaDex", "Asura Scans", "MangaPill")
+                                    val labels = listOf("MangaDex", "MangaPill", "Каталог MAL")
                                     val results = attempts.mapNotNull { it.getOrNull() }.flatten()
                                     mangas = results.distinctBy { "${it.source}:${it.id}" }
                                     val sourceErrors = attempts.mapIndexedNotNull { index, attempt ->
@@ -369,7 +369,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         }
                                     }
                                 },
-                                supportingContent = { Text("${manga.source} · Манга / манхва") },
+                                supportingContent = { Text(if (manga.source == "MyAnimeList") "Каталог MAL · источник чтения подбирается при открытии" else "${manga.source} · Манга / манхва") },
                                 leadingContent = { AsyncImage(manga.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
                                 modifier = Modifier.clickable {
                                     error = ""
@@ -379,12 +379,25 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                             val target = if (manga.source == "MyAnimeList") {
                                                 val candidates = coroutineScope {
                                                     val dex = async { runCatching { MangaDex.search(manga.title) } }
-                                                    val asura = async { runCatching { AsuraScansApi.search(manga.title) } }
                                                     val pill = async { runCatching { MangaPillApi.search(manga.title) } }
-                                                    listOf(dex.await(), asura.await(), pill.await())
+                                                    listOf(dex.await(), pill.await())
                                                 }.filter { it.isSuccess }.flatMap { it.getOrNull().orEmpty() }
-                                                candidates.firstOrNull()
-                                                    ?: error("Название найдено в MAL, но доступный источник страниц не нашёл эту серию.")
+                                                fun norm(value: String) = value.lowercase().filter { it.isLetterOrDigit() }
+                                                val wanted = norm(manga.title)
+                                                val targetCandidate = candidates
+                                                    .filter { norm(it.title).isNotBlank() }
+                                                    .maxByOrNull { candidate ->
+                                                        val actual = norm(candidate.title)
+                                                        (when {
+                                                            actual == wanted -> 1000
+                                                            actual.contains(wanted) || wanted.contains(actual) -> 500
+                                                            else -> 0
+                                                        }) + if (candidate.source == "MangaDex") 10 else 0
+                                                    }
+                                                targetCandidate?.takeIf {
+                                                    val actual = norm(it.title)
+                                                    actual == wanted || actual.contains(wanted) || wanted.contains(actual)
+                                                } ?: error("В каталоге MAL серия найдена, но MangaDex и MangaPill не нашли совпадающую читаемую версию. Попробуй поиск по альтернативному названию.")
                                             } else manga
                                             selectedManga = target
                                             chapters = when (target.source) {
