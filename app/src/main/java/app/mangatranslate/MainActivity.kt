@@ -249,12 +249,21 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             scope.launch {
                                 loading = true; error = ""
                                 try {
-                                    val dexResults = runCatching { MangaDex.search(query) }.getOrElse { emptyList() }
-                                    val comickResults = runCatching { ComickApi.search(query) }.getOrElse { emptyList() }
-                                    val pillResults = runCatching { MangaPillApi.search(query) }.getOrElse { emptyList() }
+                                    val dexAttempt = runCatching { MangaDex.search(query) }
+                                    val comickAttempt = runCatching { ComickApi.search(query) }
+                                    val pillAttempt = runCatching { MangaPillApi.search(query) }
+                                    val dexResults = dexAttempt.getOrElse { emptyList() }
+                                    val comickResults = comickAttempt.getOrElse { emptyList() }
+                                    val pillResults = pillAttempt.getOrElse { emptyList() }
                                     mangas = dexResults + comickResults + pillResults
                                     anime = AniListApi.search(query)
-                                    if (mangas.isEmpty() && anime.isEmpty()) error = "Ничего не найдено или источники временно недоступны."
+                                    val sourceErrors = listOfNotNull(
+                                        dexAttempt.exceptionOrNull()?.let { "MangaDex: ${it.message}" },
+                                        comickAttempt.exceptionOrNull()?.let { "Comick: ${it.message}" },
+                                        pillAttempt.exceptionOrNull()?.let { "MangaPill: ${it.message}" }
+                                    )
+                                    if (sourceErrors.isNotEmpty()) error = sourceErrors.joinToString("\\n")
+                                    if (mangas.isEmpty() && anime.isEmpty() && error.isBlank()) error = "Ничего не найдено или источники временно недоступны."
                                 }
                                 catch (e: Exception) { error = e.message ?: "Ошибка поиска" }
                                 loading = false
