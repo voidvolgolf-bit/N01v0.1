@@ -19,6 +19,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.11.1'
+      - name: Verify source-level separation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          source = Path("app/src/main/java/app/mangatranslate/MainActivity.kt").read_text()
+          search_start = source.index("val searchText = query.trim()")
+          search_end = source.index("}, singleLine = true)", search_start)
+          search = source[search_start:search_end]
+          assert "TenraiMangaSearch.search" not in search, "Search is still coupled to Tenrai/MAL ranking"
+          assert "MangaDex.search(searchText)" in search, "MangaDex search missing"
+          assert "AsuraScansApi.search(searchText)" in search, "Asura search missing"
+          assert "ComickApi.search(searchText)" in search, "Comick search missing"
+          assert "MangaPillApi.search(searchText)" in search, "MangaPill search missing"
+          assert "MyAnimeListApi.topOngoingManhwa()" in source, "Home ranking loader missing"
+          assert "var malLoading" in source and "var loading" in source, "Independent loading states missing"
+          print("PASS source-level isolation: home MAL ranking and catalogue search use separate requests/states")
+          PY
       - name: Verify search and home ranking are isolated
         run: |
           python3 - <<'PY'
