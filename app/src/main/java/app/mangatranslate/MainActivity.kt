@@ -310,8 +310,8 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     Column(Modifier.padding(8.dp)) {
                                         AsyncImage(item.coverUrl, null, Modifier.fillMaxWidth().height(170.dp), contentScale = ContentScale.Crop)
                                         Text(item.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text("★ \${if (item.score > 0) "%.2f".format(item.score) else "—"}", style = MaterialTheme.typography.labelSmall)
-                                        Text("MAL #\${item.malId}", style = MaterialTheme.typography.labelSmall)
+                                        Text("★ ${if (item.score > 0) "%.2f".format(item.score) else "—"}", style = MaterialTheme.typography.labelSmall)
+                                        Text("MAL #${item.malId}", style = MaterialTheme.typography.labelSmall)
                                     }
                                 }
                             }
