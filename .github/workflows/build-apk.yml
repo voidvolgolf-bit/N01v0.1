@@ -36,6 +36,11 @@ jobs:
           assert 'detectTransformGestures' not in source and 'pointerInput(url)' not in source, "Image gestures must not intercept vertical scrolling"
           assert 'ImageRequest.Builder(context).data(model).size(coil.size.Size(2048, 8192))' in source, "High-resolution bounded image loading missing"
           assert 'asuraChapterCounts[manga.id]' in source and 'asuraChapterCounts[item.id]' in source, "Automatic chapter counters missing"
+          assert 'if (false && selectedManga' not in source, "Catalog chapter list is forcibly hidden"
+          assert 'if (false && selectedManhwa' not in source, "Manhwa chapter list is forcibly hidden"
+          assert 'if (selectedManga?.let' in source and 'chapters.forEach { ch ->' in source, "Catalog chapter list is not rendered after selecting a title"
+          assert 'if (selectedManhwa?.let' in source and 'manhwaChapters.forEach { ch ->' in source, "Manhwa chapter list is not rendered after selecting a title"
+          assert 'modifier = Modifier.clickable { openChapter(ch) }' in source, "Chapter row does not open the reader"
           assert 'ComickApi.search' not in source and 'ComickApi.chapters' not in source and 'ComickApi.pages' not in source, "Unsupported Comick reader path remains"
           asura = Path("app/src/main/java/app/mangatranslate/AsuraScans.kt").read_text()
           assert 'Bitmap.CompressFormat.WEBP' in asura and 'image/webp' in asura, "Asura tile reconstruction must match upstream WEBP decoder"
