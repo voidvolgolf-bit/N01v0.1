@@ -146,7 +146,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         pages.forEachIndexed { index, url ->
                             val model = if (url.startsWith("/")) File(url) else url
                             BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(0.70f).background(Color.Black)) {
-                                AsyncImage(model = model, contentDescription = "Страница \${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
+                                AsyncImage(model = model, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.FillBounds, modifier = Modifier.fillMaxSize())
                                 if (overlay) translationBlocks[index]?.forEach { block ->
                                     val x = maxWidth * block.x.coerceIn(0f, 0.98f)
                                     val y = maxHeight * block.y.coerceIn(0f, 0.98f)
@@ -158,7 +158,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 }
                             }
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Страница \${index + 1}/\${pages.size}", style = MaterialTheme.typography.labelSmall)
+                                Text("Страница ${index + 1}/${pages.size}", style = MaterialTheme.typography.labelSmall)
                                 Spacer(Modifier.weight(1f))
                                 if (overlay) TextButton(enabled = index !in translating, onClick = {
                                     scope.launch {
@@ -166,8 +166,8 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         try {
                                             val result = ReaderEngine.translatePage(context, url, target, source)
                                             translationBlocks = translationBlocks + (index to result.second)
-                                            if (result.first == 0) error = "На странице \${index + 1} текст не найден"
-                                        } catch (e: Exception) { error = "OCR/перевод: \${e.message}" }
+                                            if (result.first == 0) error = "На странице ${index + 1} текст не найден"
+                                        } catch (e: Exception) { error = "OCR/перевод: ${e.message}" }
                                         translating = translating - index
                                     }
                                 }) { Text(if (index in translating) "Перевожу…" else if (index in translationBlocks) "Обновить перевод" else "Перевести страницу") }
@@ -177,7 +177,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Скорость", style = MaterialTheme.typography.labelSmall)
                         Slider(value = speed, onValueChange = { speed = it; prefs.edit().putFloat("speed", it).apply() }, valueRange = 5f..120f, modifier = Modifier.weight(1f))
-                        Text("\${speed.toInt()}", style = MaterialTheme.typography.labelSmall)
+                        Text("${speed.toInt()}", style = MaterialTheme.typography.labelSmall)
                     }
                     Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         OutlinedButton(onClick = {
@@ -265,7 +265,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     SettingSwitch("Тёмная тема", dark) { dark = it; prefs.edit().putBoolean("dark", it).apply() }
                     SettingSwitch("Перевод поверх изображения", overlay) { overlay = it; prefs.edit().putBoolean("overlay", it).apply() }
                     SettingSwitch("Автопрокрутка в читалке", autoScroll) { autoScroll = it; prefs.edit().putBoolean("autoscroll", it).apply() }
-                    Text("Скорость автопрокрутки: \${speed.toInt()}", modifier = Modifier.padding(top = 12.dp))
+                    Text("Скорость автопрокрутки: ${speed.toInt()}", modifier = Modifier.padding(top = 12.dp))
                     Slider(value = speed, onValueChange = { speed = it; prefs.edit().putFloat("speed", it).apply() }, valueRange = 5f..120f)
                     Text("Язык оригинала для OCR", modifier = Modifier.padding(top = 12.dp), fontWeight = FontWeight.SemiBold)
                     listOf("Japanese", "Korean", "Chinese", "English").forEach { lang -> FilterChip(selected = source == lang, onClick = { source = lang; prefs.edit().putString("source", lang).apply() }, label = { Text(lang) }) }
