@@ -63,6 +63,55 @@ object MyAnimeListApi {
         }
 }
 
+/**
+ * Search catalogue backed by Tenrai's public MyAnimeList catalogue API.
+ * This is a discovery source; chapter reading is resolved through reader sources.
+ */
+object TenraiMangaSearch {
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    suspend fun search(query: String): List<MangaItem> =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val url = okhttp3.HttpUrl.Builder()
+                .scheme("https").host("api.tenrai.org")
+                .addPathSegments("v1/manga")
+                .addQueryParameter("q", query.trim())
+                .addQueryParameter("limit", "20")
+                .addQueryParameter("sfw", "true")
+                .build()
+            val request = Request.Builder().url(url)
+                .header("Accept", "application/json")
+                .header("User-Agent", "MangaTranslate/1.0 (Android)")
+                .build()
+            client.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) error("Каталог MAL HTTP ${response.code}")
+                val root = JSONObject(response.body?.string() ?: "{}")
+                val data = root.optJSONArray("data") ?: error("Каталог MAL вернул ответ без списка")
+                (0 until data.length()).mapNotNull { i ->
+                    val item = data.optJSONObject(i) ?: return@mapNotNull null
+                    val malId = item.optInt("mal_id")
+                    if (malId <= 0) return@mapNotNull null
+                    val title = item.optString("title_english")
+                        .ifBlank { item.optString("title") }
+                        .ifBlank { item.optString("title_japanese") }
+                    if (title.isBlank()) return@mapNotNull null
+                    val images = item.optJSONObject("images")
+                    val jpg = images?.optJSONObject("jpg")
+                    val webp = images?.optJSONObject("webp")
+                    val cover = jpg?.optString("large_image_url").orEmpty()
+                        .ifBlank { jpg?.optString("image_url").orEmpty() }
+                        .ifBlank { webp?.optString("large_image_url").orEmpty() }
+                        .ifBlank { webp?.optString("image_url").orEmpty() }
+                    MangaItem("mal:$malId", title, cover, "MyAnimeList")
+                }
+            }
+        }
+}
+
 object MangaDex {
     private val client = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
