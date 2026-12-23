@@ -320,15 +320,16 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 mangas = emptyList()
                                 anime = emptyList()
                                 try {
+                                    // Search providers are deliberately independent from the home-page MAL ranking.
+                                    // The ranking uses Tenrai; search never calls that host.
                                     val attempts = coroutineScope {
-                                        val tenrai = async { runCatching { TenraiMangaSearch.search(searchText) } }
-                                        val dex = async { runCatching { MangaDex.search(searchText) } }
-                                        val comick = async { runCatching { ComickApi.search(searchText) } }
-                                        val pill = async { runCatching { MangaPillApi.search(searchText) } }
-                                        val asura = async { runCatching { AsuraScansApi.search(searchText) } }
-                                        listOf(tenrai.await(), dex.await(), asura.await(), comick.await(), pill.await())
+                                        val dex = async { runCatching { kotlinx.coroutines.withTimeout(15000) { MangaDex.search(searchText) } } }
+                                        val asura = async { runCatching { kotlinx.coroutines.withTimeout(15000) { AsuraScansApi.search(searchText) } } }
+                                        val comick = async { runCatching { kotlinx.coroutines.withTimeout(15000) { ComickApi.search(searchText) } } }
+                                        val pill = async { runCatching { kotlinx.coroutines.withTimeout(15000) { MangaPillApi.search(searchText) } } }
+                                        listOf(dex.await(), asura.await(), comick.await(), pill.await())
                                     }
-                                    val labels = listOf("Каталог MAL", "MangaDex", "Asura Scans", "Comick", "MangaPill")
+                                    val labels = listOf("MangaDex", "Asura Scans", "Comick", "MangaPill")
                                     val results = attempts.mapNotNull { it.getOrNull() }.flatten()
                                     mangas = results.distinctBy { "${it.source}:${it.id}" }
                                     val sourceErrors = attempts.mapIndexedNotNull { index, attempt ->
@@ -336,9 +337,9 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     }
                                     error = when {
                                         mangas.isNotEmpty() && sourceErrors.isNotEmpty() ->
-                                            "Найдено: ${mangas.size}. Недоступны: ${sourceErrors.joinToString("; ")}"
+                                            "Найдено: ${mangas.size}. Не ответили: ${sourceErrors.joinToString("; ")}"
                                         mangas.isNotEmpty() -> ""
-                                        else -> "Ничего не найдено ни в каталоге MAL, ни в источниках чтения. ${sourceErrors.joinToString("; ")}"
+                                        else -> "Источники поиска не вернули результатов. ${sourceErrors.joinToString("; ")}"
                                     }
                                 }
                                 catch (e: Exception) { error = e.message ?: "Ошибка поиска" }
