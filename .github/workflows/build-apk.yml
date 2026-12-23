@@ -112,6 +112,33 @@ jobs:
           items=top.get("data") or []
           assert items, "Ongoing manhwa top returned no items"
           print("PASS ongoing manhwa top:",len(items),"records")
+          # Exercise the actual source used by the app: Asura search -> series page -> chapter metadata.
+          asura=urllib.request.Request(
+              "https://api.asurascans.com/api/series?offset=0&limit=5&search="+urllib.parse.quote("solo leveling"),
+              headers={"User-Agent":"Mozilla/5.0","Accept":"application/json","Referer":"https://asurascans.com/"}
+          )
+          with urllib.request.urlopen(asura,timeout=25) as response:
+              assert response.status==200, "Asura search HTTP failure"
+              series=json.load(response)
+          rows=series.get("data") or []
+          assert rows, "Asura search returned no Solo Leveling series"
+          first=rows[0]
+          public_url=first.get("public_url") or ""
+          assert public_url, "Asura search result has no public_url"
+          series_url=urllib.parse.urljoin("https://asurascans.com/",public_url)
+          req=urllib.request.Request(series_url,headers={"User-Agent":"Mozilla/5.0","Accept":"text/html","Referer":"https://asurascans.com/"})
+          with urllib.request.urlopen(req,timeout=25) as response:
+              html=response.read().decode("utf-8","replace")
+              assert response.status==200, "Asura series page HTTP failure"
+          import re, html as html_lib
+          chapter_props=[]
+          for match in re.finditer(r'props="([^"]*chapters[^"]*)"',html):
+              try:
+                  chapter_props.append(json.loads(html_lib.unescape(match.group(1))))
+              except Exception:
+                  pass
+          assert chapter_props, "Asura series page did not expose Astro chapter metadata"
+          print("PASS Asura search and series chapter metadata:",first.get("title","(untitled)"))
           PY
       - name: Build debug APK
         run: gradle --no-daemon assembleDebug
