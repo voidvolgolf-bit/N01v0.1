@@ -81,34 +81,73 @@ object MangaDex {
         }
 
     suspend fun search(query: String): List<MangaItem> {
-        val q = URLEncoder.encode(query, "UTF-8")
-        val json = get("https://api.mangadex.org/manga?title=$q&limit=30&includes[]=cover_art&contentRating[]=safe&contentRating[]=suggestive&order[relevance]=desc")
-        val data = json.optJSONArray("data") ?: return emptyList()
-        return (0 until data.length()).mapNotNull { i ->
-            val item = data.optJSONObject(i) ?: return@mapNotNull null
-            val attrs = item.optJSONObject("attributes") ?: JSONObject()
-            val titleObj = attrs.optJSONObject("title") ?: JSONObject()
-            val title = titleObj.optString("en")
-                .ifBlank { titleObj.optString("ja-ro") }
-                .ifBlank { titleObj.optString("ja") }
-                .ifBlank {
-                    val keys = titleObj.keys()
-                    if (keys.hasNext()) titleObj.optString(keys.next()) else "Untitled"
-                }
-            var cover = ""
-            val rels = item.optJSONArray("relationships")
-            if (rels != null) {
-                for (j in 0 until rels.length()) {
-                    val rel = rels.optJSONObject(j) ?: continue
-                    if (rel.optString("type") == "cover_art") {
-                        val file = rel.optJSONObject("attributes")?.optString("fileName").orEmpty()
-                        if (file.isNotBlank()) {
-                            cover = "https://uploads.mangadex.org/covers/${item.optString("id")}/$file.256.jpg"
+        val normalized = query.trim()
+        if (normalized.isBlank()) return emptyList()
+        return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            var lastError: Exception? = null
+            // First try the full request; retry with the minimal official search parameters
+            // in case an optional filter is rejected by a server/API rollout.
+            val urls = listOf(
+                okhttp3.HttpUrl.Builder().scheme("https").host("api.mangadex.org")
+                    .addPathSegment("manga")
+                    .addQueryParameter("title", normalized)
+                    .addQueryParameter("limit", "30")
+                    .addQueryParameter("includes[]", "cover_art")
+                    .addQueryParameter("contentRating[]", "safe")
+                    .addQueryParameter("contentRating[]", "suggestive")
+                    .addQueryParameter("order[relevance]", "desc")
+                    .build(),
+                okhttp3.HttpUrl.Builder().scheme("https").host("api.mangadex.org")
+                    .addPathSegment("manga")
+                    .addQueryParameter("title", normalized)
+                    .addQueryParameter("limit", "30")
+                    .build()
+            )
+            for ((attempt, url) in urls.withIndex()) {
+                try {
+                    val request = Request.Builder().url(url)
+                        .header("User-Agent", "MangaTranslate/1.0 (Android)")
+                        .header("Accept", "application/json")
+                        .build()
+                    client.newCall(request).execute().use { response ->
+                        if (!response.isSuccessful) error("MangaDex HTTP ${response.code}")
+                        val json = JSONObject(response.body?.string() ?: "{}")
+                        val data = json.optJSONArray("data") ?: return@use emptyList<MangaItem>()
+                        val results = (0 until data.length()).mapNotNull { i ->
+                            val item = data.optJSONObject(i) ?: return@mapNotNull null
+                            val id = item.optString("id")
+                            if (id.isBlank()) return@mapNotNull null
+                            val attrs = item.optJSONObject("attributes") ?: JSONObject()
+                            val titleObj = attrs.optJSONObject("title") ?: JSONObject()
+                            val title = titleObj.optString("en")
+                                .ifBlank { titleObj.optString("ja-ro") }
+                                .ifBlank { titleObj.optString("ja") }
+                                .ifBlank {
+                                    val keys = titleObj.keys()
+                                    if (keys.hasNext()) titleObj.optString(keys.next()) else "Untitled"
+                                }
+                            var cover = ""
+                            val rels = item.optJSONArray("relationships")
+                            if (rels != null) for (j in 0 until rels.length()) {
+                                val rel = rels.optJSONObject(j) ?: continue
+                                if (rel.optString("type") == "cover_art") {
+                                    val file = rel.optJSONObject("attributes")?.optString("fileName").orEmpty()
+                                    if (file.isNotBlank()) {
+                                        cover = "https://uploads.mangadex.org/covers/$id/$file.256.jpg"
+                                        break
+                                    }
+                                }
+                            }
+                            MangaItem(id, title, cover, "MangaDex")
                         }
+                        if (results.isNotEmpty() || attempt == urls.lastIndex) return@withContext results
                     }
+                } catch (e: Exception) {
+                    lastError = e
+                    if (attempt == urls.lastIndex) throw e
                 }
             }
-            MangaItem(item.optString("id"), title, cover)
+            throw IllegalStateException(lastError?.message ?: "MangaDex поиск не вернул ответ", lastError)
         }
     }
 
