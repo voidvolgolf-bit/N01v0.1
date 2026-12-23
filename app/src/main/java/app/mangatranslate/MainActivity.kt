@@ -2,6 +2,7 @@ package app.mangatranslate
 
 import android.os.Bundle
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.webkit.WebView
 import android.webkit.WebViewClient
