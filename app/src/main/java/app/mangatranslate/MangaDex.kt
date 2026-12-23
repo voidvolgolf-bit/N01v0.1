@@ -178,7 +178,7 @@ object ComickApi {
             val number = ch.optString("chap").ifBlank { "?" }
             val name = ch.optString("title")
             val title = "Chapter $number" + if (name.isNotBlank()) " — $name" else ""
-            ChapterItem(chapterHid, title, number, "https://comick.dev/comic/$slug/$chapterHid-chapter-$number")
+            ChapterItem(chapterHid, title, number, "https://comick.dev/comic/$slug/$chapterHid-chapter-$number", "Comick")
         }.reversed()
     }
 }
@@ -245,11 +245,22 @@ object MangaPillApi {
 
     suspend fun pages(chapterUrl: String): List<String> {
         val doc = html(chapterUrl)
-        val urls = doc.select("img.js-page, picture img").mapNotNull { img ->
-            val value = img.attr("data-src").ifBlank { img.attr("src") }
-            if (value.isBlank() || value.startsWith("data:")) null
-            else img.absUrl(if (img.hasAttr("data-src")) "data-src" else "src")
-        }.filter { it.startsWith("https://") }
+        // MangaPill lazy-loads page images. Support its current tags and safe fallbacks.
+        val urls = doc.select("img.js-page, picture img, img[data-src]").mapNotNull { img ->
+            val raw = img.attr("data-src")
+                .ifBlank { img.attr("data-lazy-src") }
+                .ifBlank { img.attr("src") }
+                .trim()
+            if (raw.isBlank() || raw.startsWith("data:")) return@mapNotNull null
+            val absolute = when {
+                raw.startsWith("https://") -> raw
+                raw.startsWith("//") -> "https:$raw"
+                else -> img.absUrl(if (img.hasAttr("data-src")) "data-src" else "src")
+            }
+            if (absolute.startsWith("https://") &&
+                (absolute.contains("readdetectiveconan.com") || absolute.contains("mangapill.com"))) absolute
+            else null
+        }
         return urls.distinct()
     }
 
