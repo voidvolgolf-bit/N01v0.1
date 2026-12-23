@@ -28,8 +28,10 @@ object AsuraScansApi {
     private const val SITE = "https://asurascans.com"
     private const val API = "https://api.asurascans.com/api"
     private val client = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(35, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
 
@@ -100,42 +102,47 @@ object AsuraScansApi {
         val response = chain.proceed(request)
         val fragment = request.url.fragment ?: return response
         if (!fragment.startsWith("{")) return response
-        val metadata = runCatching { JSONObject(fragment) }.getOrNull()
-            ?: return response
+        val metadata = JSONObject(fragment)
         val tiles = metadata.optJSONArray("tiles") ?: return response
-        val cols = metadata.optInt("tileCols", 4).coerceAtLeast(1)
-        val rows = metadata.optInt("tileRows", 5).coerceAtLeast(1)
-        val source = response.body?.byteStream()?.use { BitmapFactory.decodeStream(it) }
-            ?: throw IOException("Не удалось декодировать страницу Asura Scans")
-        try {
-            val tileW = source.width / cols
-            val tileH = source.height / rows
-            if (tileW <= 0 || tileH <= 0 || tiles.length() != cols * rows) {
-                throw IOException("Некорректная схема плиток Asura Scans")
+        val cols = metadata.optInt("tileCols", 4)
+        val rows = metadata.optInt("tileRows", 5)
+        if (cols <= 0 || rows <= 0 || tiles.length() != cols * rows) {
+            response.close()
+            throw IOException("Некорректная схема плиток Asura Scans")
+        }
+        val source = response.use { res ->
+            BitmapFactory.decodeStream(res.body?.byteStream())
+        } ?: throw IOException("Не удалось декодировать страницу Asura Scans")
+        val tileW = source.width / cols
+        val tileH = source.height / rows
+        if (tileW <= 0 || tileH <= 0) {
+            source.recycle()
+            throw IOException("Некорректный размер плиток Asura Scans")
+        }
+        val output = Bitmap.createBitmap(tileW * cols, tileH * rows, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(output)
+        for (w in 0 until tiles.length()) {
+            val j = tiles.optInt(w, -1)
+            if (j !in 0 until cols * rows) {
+                source.recycle(); output.recycle()
+                throw IOException("Некорректный индекс плитки Asura Scans")
             }
-            val output = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(output)
-            for (index in 0 until tiles.length()) {
-                val destination = tiles.optInt(index, -1)
-                if (destination !in 0 until cols * rows) throw IOException("Некорректный индекс плитки Asura Scans")
-                val srcLeft = (index % cols) * source.width / cols
-                val srcTop = (index / cols) * source.height / rows
-                val srcRight = (index % cols + 1) * source.width / cols
-                val srcBottom = (index / cols + 1) * source.height / rows
-                val dstLeft = (destination % cols) * source.width / cols
-                val dstTop = (destination / cols) * source.height / rows
-                val dstRight = (destination % cols + 1) * source.width / cols
-                val dstBottom = (destination / cols + 1) * source.height / rows
-                canvas.drawBitmap(source, Rect(srcLeft, srcTop, srcRight, srcBottom),
-                    Rect(dstLeft, dstTop, dstRight, dstBottom), null)
-            }
-            val buffer = Buffer()
-            output.compress(Bitmap.CompressFormat.PNG, 100, buffer.outputStream())
-            output.recycle()
-            return response.newBuilder()
-                .body(buffer.asResponseBody("image/png".toMediaType()))
-                .build()
-        } finally { source.recycle() }
+            val srcCol = w % cols
+            val srcRow = w / cols
+            val dstCol = j % cols
+            val dstRow = j / cols
+            val srcRect = Rect(srcCol * tileW, srcRow * tileH, (srcCol + 1) * tileW, (srcRow + 1) * tileH)
+            val dstRect = Rect(dstCol * tileW, dstRow * tileH, (dstCol + 1) * tileW, (dstRow + 1) * tileH)
+            canvas.drawBitmap(source, srcRect, dstRect, null)
+        }
+        val buffer = Buffer().apply {
+            output.compress(Bitmap.CompressFormat.WEBP, 100, outputStream())
+        }
+        source.recycle()
+        output.recycle()
+        return response.newBuilder()
+            .body(buffer.asResponseBody("image/webp".toMediaType()))
+            .build()
     }
 
     suspend fun pages(chapterUrl: String): List<String> {
