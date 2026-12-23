@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
 private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var dark by remember { mutableStateOf(prefs.getBoolean("dark", false)) }
+    var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var target by remember { mutableStateOf(prefs.getString("target", "Русский") ?: "Русский") }
     var source by remember { mutableStateOf(prefs.getString("source", "English") ?: "English") }
     var overlay by remember { mutableStateOf(prefs.getBoolean("overlay", true)) }
@@ -103,7 +103,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             } finally { malLoading = false }
         }
     }
-    LaunchedEffect(tab) { if (tab == 4 && topManhwa.isEmpty() && !malLoading) loadTopManhwa() }
+    LaunchedEffect(tab) { if (tab == 0 && topManhwa.isEmpty() && !malLoading) loadTopManhwa() }
 
     // Samsung/Android system Back must close the reader, not finish the activity.
     BackHandler(enabled = reader) {
@@ -141,7 +141,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             try {
                 val remotePages = when (ch.source) {
                     "MangaPill" -> MangaPillApi.pages(ch.externalUrl)
-                    "Comick" -> ComickApi.pages(ch.id)
+                    "Comick" -> error("Comick не предоставляет стабильные прямые изображения глав. Выбери источник с доступными страницами.")
                     "Asura Scans" -> AsuraScansApi.pages(ch.externalUrl)
                     else -> MangaDex.pages(ch.id)
                 }
@@ -298,6 +298,26 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 }
             } else when (tab) {
                 0 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
+                    Text("Топ‑10 онгоинг манхвы", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    if (malLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (malError.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(malError, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { loadTopManhwa() }, enabled = !malLoading) { Text("Повторить") }
+                    }
+                    if (topManhwa.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                            items(topManhwa, key = { it.malId }) { item ->
+                                Card(Modifier.width(142.dp).clickable { tab = 4; manhwaQuery = item.title }) {
+                                    Column(Modifier.padding(8.dp)) {
+                                        AsyncImage(item.coverUrl, null, Modifier.fillMaxWidth().height(170.dp), contentScale = ContentScale.Crop)
+                                        Text(item.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text("★ \${if (item.score > 0) "%.2f".format(item.score) else "—"}", style = MaterialTheme.typography.labelSmall)
+                                        Text("MAL #\${item.malId}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
                     OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Название манги или манхвы") }, trailingIcon = {
                         IconButton(enabled = query.isNotBlank() && !loading, onClick = {
                             scope.launch {
@@ -311,11 +331,10 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     val attempts = coroutineScope {
                                         val dex = async { runCatching { kotlinx.coroutines.withTimeout(15000) { MangaDex.search(searchText) } } }
                                         val asura = async { runCatching { kotlinx.coroutines.withTimeout(15000) { AsuraScansApi.search(searchText) } } }
-                                        val comick = async { runCatching { kotlinx.coroutines.withTimeout(15000) { ComickApi.search(searchText) } } }
                                         val pill = async { runCatching { kotlinx.coroutines.withTimeout(15000) { MangaPillApi.search(searchText) } } }
-                                        listOf(dex.await(), asura.await(), comick.await(), pill.await())
+                                        listOf(dex.await(), asura.await(), pill.await())
                                     }
-                                    val labels = listOf("MangaDex", "Asura Scans", "Comick", "MangaPill")
+                                    val labels = listOf("MangaDex", "Asura Scans", "MangaPill")
                                     val results = attempts.mapNotNull { it.getOrNull() }.flatten()
                                     mangas = results.distinctBy { "${it.source}:${it.id}" }
                                     val sourceErrors = attempts.mapIndexedNotNull { index, attempt ->
@@ -334,7 +353,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         }) { Icon(Icons.Default.Search, null) }
                     }, singleLine = true)
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Источники: MangaDex · Asura Scans · MangaPill · Comick (экспериментально)", style = MaterialTheme.typography.labelSmall)
+                        Text("Источники чтения: MangaDex · Asura Scans · MangaPill", style = MaterialTheme.typography.labelSmall)
                         Spacer(Modifier.weight(1f))
                         TextButton(onClick = { language = if (language == "en") "ru" else "en" }) { Text(if (language == "en") "Главы EN" else "Главы RU") }
                     }
@@ -343,7 +362,14 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     LazyColumn {
                         items(mangas, key = { "${it.source}:${it.id}" }) { manga ->
                             ListItem(
-                                headlineContent = { Text(manga.title, fontWeight = FontWeight.SemiBold) },
+                                headlineContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(manga.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        if (selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) {
+                                            Text("${chapters.size} глав", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                },
                                 supportingContent = { Text("${manga.source} · Манга / манхва") },
                                 leadingContent = { AsyncImage(manga.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
                                 modifier = Modifier.clickable {
@@ -364,7 +390,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                             } else manga
                                             selectedManga = target
                                             chapters = when (target.source) {
-                                                "Comick" -> ComickApi.chapters(target, language)
                                                 "MangaPill" -> MangaPillApi.chapters(target)
                                                 "Asura Scans" -> AsuraScansApi.chapters(target)
                                                 else -> MangaDex.chapters(target.id, language)
@@ -393,28 +418,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     }
                 }
                 4 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
-                    Text("Манхва · отдельный каталог", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text("Рейтинг MyAnimeList загружается только в этом разделе и не участвует в поиске.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (malLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (malError.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(malError, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { loadTopManhwa() }, enabled = !malLoading) { Text("Повторить рейтинг") }
-                    }
-                    if (topManhwa.isNotEmpty()) {
-                        Text("Топ‑10 онгоинг", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            items(topManhwa, key = { it.malId }) { item ->
-                                Card(Modifier.width(142.dp).clickable { manhwaQuery = item.title }) {
-                                    Column(Modifier.padding(8.dp)) {
-                                        AsyncImage(item.coverUrl, null, Modifier.fillMaxWidth().height(170.dp), contentScale = ContentScale.Crop)
-                                        Text(item.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text("★ ${if (item.score > 0) "%.2f".format(item.score) else "—"}", style = MaterialTheme.typography.labelSmall)
-                                        Text("MAL #${item.malId}", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    }
                     OutlinedTextField(value = manhwaQuery, onValueChange = { manhwaQuery = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Поиск манхвы") }, trailingIcon = {
                         IconButton(enabled = manhwaQuery.isNotBlank() && !manhwaLoading, onClick = {
                             scope.launch {
@@ -426,12 +429,11 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 val q = manhwaQuery.trim()
                                 val attempts = coroutineScope {
                                     val asura = async { runCatching { kotlinx.coroutines.withTimeout(18000) { AsuraScansApi.search(q) } } }
-                                    val comick = async { runCatching { kotlinx.coroutines.withTimeout(18000) { ComickApi.search(q) } } }
                                     val dex = async { runCatching { kotlinx.coroutines.withTimeout(18000) { MangaDex.search(q) } } }
-                                    listOf(asura.await(), comick.await(), dex.await())
+                                    listOf(asura.await(), dex.await())
                                 }
                                 manhwaResults = attempts.mapNotNull { it.getOrNull() }.flatten().distinctBy { "${it.source}:${it.id}" }
-                                val failures = attempts.mapIndexedNotNull { i, result -> if (result.isFailure) listOf("Asura Scans", "Comick", "MangaDex")[i] + ": " + (result.exceptionOrNull()?.message ?: "ошибка") else null }
+                                val failures = attempts.mapIndexedNotNull { i, result -> if (result.isFailure) listOf("Asura Scans", "MangaDex")[i] + ": " + (result.exceptionOrNull()?.message ?: "ошибка") else null }
                                 manhwaError = when {
                                     manhwaResults.isNotEmpty() && failures.isNotEmpty() -> "Найдено: ${manhwaResults.size}. Не ответили: ${failures.joinToString("; ")}"
                                     manhwaResults.isEmpty() -> "Манхва не найдена. " + failures.joinToString("; ")
@@ -446,7 +448,14 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     LazyColumn {
                         items(manhwaResults, key = { "${it.source}:${it.id}" }) { item ->
                             ListItem(
-                                headlineContent = { Text(item.title, fontWeight = FontWeight.SemiBold) },
+                                headlineContent = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(item.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                        if (selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
+                                            Text("${manhwaChapters.size} глав", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                },
                                 supportingContent = { Text(item.source) },
                                 leadingContent = { AsyncImage(item.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
                                 modifier = Modifier.clickable {
@@ -457,7 +466,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         try {
                                             manhwaChapters = when (item.source) {
                                                 "Asura Scans" -> AsuraScansApi.chapters(item)
-                                                "Comick" -> ComickApi.chapters(item, language)
                                                 else -> MangaDex.chapters(item.id, language)
                                             }
                                             if (manhwaChapters.isEmpty()) manhwaError = "Серия найдена, но источник не вернул доступных глав."
