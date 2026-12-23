@@ -58,6 +58,12 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var speed by remember { mutableFloatStateOf(prefs.getFloat("speed", 30f)) }
     var tab by remember { mutableIntStateOf(0) }
     var query by remember { mutableStateOf("") }
+    var manhwaQuery by remember { mutableStateOf("") }
+    var manhwaResults by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
+    var manhwaLoading by remember { mutableStateOf(false) }
+    var manhwaError by remember { mutableStateOf("") }
+    var manhwaChapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
+    var selectedManhwa by remember { mutableStateOf<MangaItem?>(null) }
     var mangas by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
     var topManhwa by remember { mutableStateOf<List<TopManhwaItem>>(emptyList()) }
     var readerReferer by remember { mutableStateOf<String?>(null) }
@@ -97,7 +103,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             } finally { malLoading = false }
         }
     }
-    LaunchedEffect(Unit) { loadTopManhwa() }
+    LaunchedEffect(tab) { if (tab == 4 && topManhwa.isEmpty() && !malLoading) loadTopManhwa() }
 
     // Samsung/Android system Back must close the reader, not finish the activity.
     BackHandler(enabled = reader) {
@@ -171,6 +177,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Bookmarks, null) }, label = { Text("Закладки") })
                     NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("Загрузки") })
                     NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Настройки") })
+                    NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Default.AutoStories, null) }, label = { Text("Манхва") })
                 }
             }
         ) { padding ->
@@ -291,27 +298,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 }
             } else when (tab) {
                 0 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
-                    Text("Топ‑10 манхв · MyAnimeList · онгоинг", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    if (malLoading) {
-                        LinearProgressIndicator(Modifier.fillMaxWidth())
-                        Text("Загружаю рейтинг MAL…", style = MaterialTheme.typography.bodySmall)
-                    }
-                    if (malError.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(malError, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { loadTopManhwa() }, enabled = !malLoading) { Text("Повторить") }
-                    }
-                    if (topManhwa.isNotEmpty()) LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                        items(topManhwa, key = { it.malId }) { item ->
-                            Card(Modifier.width(142.dp).clickable { query = item.title }) {
-                                Column(Modifier.padding(8.dp)) {
-                                    AsyncImage(item.coverUrl, null, Modifier.fillMaxWidth().height(170.dp), contentScale = ContentScale.Crop)
-                                    Text(item.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                    Text("★ ${if (item.score > 0) "%.2f".format(item.score) else "—"}", style = MaterialTheme.typography.labelSmall)
-                                    Text("MAL #${item.malId}", style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        }
-                    }
                     OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Название манги или манхвы") }, trailingIcon = {
                         IconButton(enabled = query.isNotBlank() && !loading, onClick = {
                             scope.launch {
@@ -404,6 +390,92 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         }
                         if (anime.isNotEmpty()) item { Text("Аниме · AniList", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(12.dp)) }
                         items(anime) { item -> ListItem(headlineContent = { Text(item.first) }, supportingContent = { Text(item.second) }, leadingContent = { Icon(Icons.Default.LiveTv, null) }) }
+                    }
+                }
+                4 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
+                    Text("Манхва · отдельный каталог", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Рейтинг MyAnimeList загружается только в этом разделе и не участвует в поиске.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (malLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (malError.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(malError, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { loadTopManhwa() }, enabled = !malLoading) { Text("Повторить рейтинг") }
+                    }
+                    if (topManhwa.isNotEmpty()) {
+                        Text("Топ‑10 онгоинг", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
+                            items(topManhwa, key = { it.malId }) { item ->
+                                Card(Modifier.width(142.dp).clickable { manhwaQuery = item.title }) {
+                                    Column(Modifier.padding(8.dp)) {
+                                        AsyncImage(item.coverUrl, null, Modifier.fillMaxWidth().height(170.dp), contentScale = ContentScale.Crop)
+                                        Text(item.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                                        Text("★ ${if (item.score > 0) "%.2f".format(item.score) else "—"}", style = MaterialTheme.typography.labelSmall)
+                                        Text("MAL #${item.malId}", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    OutlinedTextField(value = manhwaQuery, onValueChange = { manhwaQuery = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Поиск манхвы") }, trailingIcon = {
+                        IconButton(enabled = manhwaQuery.isNotBlank() && !manhwaLoading, onClick = {
+                            scope.launch {
+                                manhwaLoading = true
+                                manhwaError = ""
+                                manhwaResults = emptyList()
+                                manhwaChapters = emptyList()
+                                selectedManhwa = null
+                                val q = manhwaQuery.trim()
+                                val attempts = coroutineScope {
+                                    val asura = async { runCatching { kotlinx.coroutines.withTimeout(18000) { AsuraScansApi.search(q) } } }
+                                    val comick = async { runCatching { kotlinx.coroutines.withTimeout(18000) { ComickApi.search(q) } } }
+                                    val dex = async { runCatching { kotlinx.coroutines.withTimeout(18000) { MangaDex.search(q) } } }
+                                    listOf(asura.await(), comick.await(), dex.await())
+                                }
+                                manhwaResults = attempts.mapNotNull { it.getOrNull() }.flatten().distinctBy { "${it.source}:${it.id}" }
+                                val failures = attempts.mapIndexedNotNull { i, result -> if (result.isFailure) listOf("Asura Scans", "Comick", "MangaDex")[i] + ": " + (result.exceptionOrNull()?.message ?: "ошибка") else null }
+                                manhwaError = when {
+                                    manhwaResults.isNotEmpty() && failures.isNotEmpty() -> "Найдено: ${manhwaResults.size}. Не ответили: ${failures.joinToString("; ")}"
+                                    manhwaResults.isEmpty() -> "Манхва не найдена. " + failures.joinToString("; ")
+                                    else -> ""
+                                }
+                                manhwaLoading = false
+                            }
+                        }) { Icon(Icons.Default.Search, null) }
+                    }, singleLine = true)
+                    if (manhwaLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (manhwaError.isNotBlank()) Text(manhwaError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    LazyColumn {
+                        items(manhwaResults, key = { "${it.source}:${it.id}" }) { item ->
+                            ListItem(
+                                headlineContent = { Text(item.title, fontWeight = FontWeight.SemiBold) },
+                                supportingContent = { Text(item.source) },
+                                leadingContent = { AsyncImage(item.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
+                                modifier = Modifier.clickable {
+                                    scope.launch {
+                                        manhwaLoading = true
+                                        manhwaError = ""
+                                        selectedManhwa = item
+                                        try {
+                                            manhwaChapters = when (item.source) {
+                                                "Asura Scans" -> AsuraScansApi.chapters(item)
+                                                "Comick" -> ComickApi.chapters(item, language)
+                                                else -> MangaDex.chapters(item.id, language)
+                                            }
+                                            if (manhwaChapters.isEmpty()) manhwaError = "Серия найдена, но источник не вернул доступных глав."
+                                        } catch (e: Exception) {
+                                            manhwaError = e.message ?: "Не удалось загрузить главы"
+                                            manhwaChapters = emptyList()
+                                        }
+                                        manhwaLoading = false
+                                    }
+                                }
+                            )
+                            if (selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
+                                manhwaChapters.forEach { ch ->
+                                    ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text("${ch.source} · открыть главу") }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable { openChapter(ch) })
+                                }
+                            }
+                            HorizontalDivider()
+                        }
                     }
                 }
                 1 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
