@@ -2,7 +2,9 @@ package app.mangatranslate
 
 import android.os.Bundle
 import android.content.Intent
-import android.net.Uri
+import android.graphics.Canvas
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
@@ -25,12 +27,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.FileOutputStream
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -58,6 +63,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var selectedManga by remember { mutableStateOf<MangaItem?>(null) }
     var readerTitle by remember { mutableStateOf("") }
     var chapterId by remember { mutableStateOf("") }
+    var externalUrl by remember { mutableStateOf("") }
     var pages by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -79,12 +85,17 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
     fun openChapter(ch: ChapterItem) {
         if (ch.externalUrl.isNotBlank()) {
-            runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(ch.externalUrl))) }
-                .onFailure { error = "Не удалось открыть внешний источник: " + it.message }
+            readerTitle = ch.title
+            chapterId = ch.id
+            externalUrl = ch.externalUrl
+            pages = emptyList()
+            translationBlocks = emptyMap()
+            error = ""
+            reader = true
             return
         }
         scope.launch {
-            loading = true; error = ""; readerTitle = ch.title; chapterId = ch.id; reader = true; translationBlocks = emptyMap()
+            loading = true; error = ""; readerTitle = ch.title; chapterId = ch.id; externalUrl = ""; reader = true; translationBlocks = emptyMap()
             try {
                 pages = MangaDex.pages(ch.id)
                 if (pages.isEmpty()) error = "У этой главы нет доступных файлов изображений на MangaDex. Возможно, глава размещена вне MangaDex или издатель не загрузил страницы."
@@ -119,7 +130,20 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 }
             }
         ) { padding ->
-            if (reader) {
+            if (reader && externalUrl.isNotBlank()) {
+                ExternalChapterReader(
+                    url = externalUrl,
+                    target = target,
+                    source = source,
+                    overlay = overlay,
+                    onTargetChange = { target = it; prefs.edit().putString("target", it).apply() },
+                    onTranslate = { blocks -> translationBlocks = mapOf(-1 to blocks) },
+                    blocks = translationBlocks[-1].orEmpty(),
+                    onError = { error = it },
+                    error = error,
+                    modifier = Modifier.fillMaxSize().padding(padding)
+                )
+            } else if (reader) {
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("Перевод: ", style = MaterialTheme.typography.labelLarge)
@@ -307,5 +331,98 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, modifier = Modifier.weight(1f))
         Switch(checked = checked, onCheckedChange = onChange)
+    }
+}
+
+
+@Composable
+private fun ExternalChapterReader(
+    url: String,
+    target: String,
+    source: String,
+    overlay: Boolean,
+    onTargetChange: (String) -> Unit,
+    onTranslate: (List<TranslationBlock>) -> Unit,
+    blocks: List<TranslationBlock>,
+    onError: (String) -> Unit,
+    error: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var webView by remember { mutableStateOf<WebView?>(null) }
+    var translating by remember { mutableStateOf(false) }
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Перевод:", style = MaterialTheme.typography.labelLarge)
+            Spacer(Modifier.width(8.dp))
+            FilterChip(selected = target == "Русский", onClick = { onTargetChange("Русский") }, label = { Text("RU") })
+            Spacer(Modifier.width(6.dp))
+            FilterChip(selected = target == "English", onClick = { onTargetChange("English") }, label = { Text("EN") })
+            Spacer(Modifier.weight(1f))
+            TextButton(enabled = !translating, onClick = {
+                val view = webView
+                if (view == null || view.width <= 0 || view.height <= 0) {
+                    onError("Страница ещё загружается. Попробуй снова через несколько секунд.")
+                } else {
+                    translating = true
+                    scope.launch {
+                        try {
+                            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+                            view.draw(Canvas(bitmap))
+                            val file = File(context.cacheDir, "external-page-capture.png")
+                            withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                FileOutputStream(file).use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                            }
+                            bitmap.recycle()
+                            val result = ReaderEngine.translatePage(context, file.absolutePath, target, source)
+                            onTranslate(result.second)
+                            if (result.first == 0) onError("Текст на видимой части страницы не распознан. Попробуй увеличить масштаб или прокрутить страницу.")
+                            else onError("Переведено текстовых блоков: ${result.first}. Прокрути страницу и запусти перевод снова для следующей части.")
+                        } catch (e: Exception) {
+                            onError("Не удалось распознать страницу: ${e.message}")
+                        } finally {
+                            translating = false
+                        }
+                    }
+                }
+            }) { Text(if (translating) "Распознаю…" else "Перевести экран") }
+        }
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.loadsImagesAutomatically = true
+                        settings.useWideViewPort = true
+                        settings.loadWithOverviewMode = true
+                        webViewClient = WebViewClient()
+                        webView = this
+                        loadUrl(url)
+                    }
+                },
+                update = { view ->
+                    webView = view
+                    if (view.url != url) view.loadUrl(url)
+                }
+            )
+            if (overlay && blocks.isNotEmpty()) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    blocks.forEach { block ->
+                        val x = maxWidth * block.x.coerceIn(0f, 0.98f)
+                        val y = maxHeight * block.y.coerceIn(0f, 0.98f)
+                        val w = (maxWidth * block.width).coerceIn(30.dp, maxWidth)
+                        val h = (maxHeight * block.height).coerceIn(18.dp, maxHeight)
+                        Box(Modifier.offset(x, y).width(w).height(h).background(Color(0xFFFDFBF2)), contentAlignment = Alignment.Center) {
+                            Text(block.text, color = Color.Black, fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                }
+            }
+        }
+        Text("Встроенный источник · переводится видимая область страницы", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(8.dp))
     }
 }
