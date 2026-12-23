@@ -210,21 +210,28 @@ object MangaPillApi {
         }
 
     suspend fun search(query: String): List<MangaItem> {
-        val url = "$BASE/search?page=1&q=" + URLEncoder.encode(query, "UTF-8") + "&type=&status="
+        val url = "$BASE/search?q=" + URLEncoder.encode(query.trim(), "UTF-8") + "&type=&status="
         val doc = html(url)
         val seen = linkedSetOf<String>()
-        return doc.select("a[href^=/manga/]").mapNotNull { a ->
-            val href = a.attr("href")
-            val match = Regex("^/manga/(\\d+)/([a-zA-Z0-9-]+)").find(href) ?: return@mapNotNull null
+        return doc.select("div.my-3.grid.justify-end.gap-3.grid-cols-2 > div").mapNotNull { card ->
+            val link = card.selectFirst("a.relative.block") ?: card.selectFirst("a[href^=/manga/]")
+                ?: return@mapNotNull null
+            val href = link.attr("href")
+            val match = Regex("^/manga/(\\d+)/([a-zA-Z0-9-]+)/?$").find(href) ?: return@mapNotNull null
             val id = match.groupValues[1] + "|" + match.groupValues[2]
             if (!seen.add(id)) return@mapNotNull null
-            val card = a.parent()
-            val title = card?.selectFirst("div.mt-3.font-black.leading-tight.line-clamp-2, div.leading-tight, h3")
-                ?.text()?.takeIf { it.isNotBlank() }
-                ?: a.attr("title").ifBlank { a.selectFirst("img")?.attr("alt").orEmpty() }.ifBlank { a.text() }
+            val title = card.selectFirst("div.mt-3.font-black.leading-tight.line-clamp-2, div.leading-tight, h3")
+                ?.text()?.trim().orEmpty()
+                .ifBlank { link.selectFirst("img")?.attr("alt").orEmpty() }
+                .ifBlank { link.attr("title") }
             if (title.isBlank()) return@mapNotNull null
-            val image = a.selectFirst("img")
-            val cover = image?.let { it.attr("data-src").ifBlank { it.attr("src") } }.orEmpty()
+            val image = card.selectFirst("img")
+            val coverRaw = image?.attr("data-src").orEmpty().ifBlank { image?.attr("src").orEmpty() }
+            val cover = when {
+                coverRaw.startsWith("//") -> "https:$coverRaw"
+                coverRaw.startsWith("/") -> "$BASE$coverRaw"
+                else -> coverRaw
+            }
             MangaItem(id, title, cover, "MangaPill")
         }.take(30)
     }
