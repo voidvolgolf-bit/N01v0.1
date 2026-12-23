@@ -134,7 +134,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             imageRatios = emptyMap()
             readerReferer = when (ch.source) {
                 "MangaPill" -> MangaPillApi.referer(ch.externalUrl)
-                "Comick" -> ComickApi.referer()
                 "Asura Scans" -> AsuraScansApi.referer(ch.externalUrl)
                 else -> "https://mangadex.org/"
             }
@@ -381,9 +380,8 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                                 val candidates = coroutineScope {
                                                     val dex = async { runCatching { MangaDex.search(manga.title) } }
                                                     val asura = async { runCatching { AsuraScansApi.search(manga.title) } }
-                                                    val comick = async { runCatching { ComickApi.search(manga.title) } }
                                                     val pill = async { runCatching { MangaPillApi.search(manga.title) } }
-                                                    listOf(dex.await(), asura.await(), comick.await(), pill.await())
+                                                    listOf(dex.await(), asura.await(), pill.await())
                                                 }.filter { it.isSuccess }.flatMap { it.getOrNull().orEmpty() }
                                                 candidates.firstOrNull()
                                                     ?: error("Название найдено в MAL, но доступный источник страниц не нашёл эту серию.")
@@ -407,7 +405,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                 ListItem(headlineContent = { Text(ch.title) }, supportingContent = { Text(when (ch.source) {
                                 "MangaPill" -> "MangaPill · читать и переводить онлайн"
                                 "Asura Scans" -> "Asura Scans · читать онлайн (публичные главы)"
-                                "Comick" -> "Comick · источник экспериментальный"
                                 else -> if (ch.externalUrl.isNotBlank()) "MangaDex · внешняя ссылка без страниц" else "MangaDex · читать онлайн"
                             }) }, leadingContent = { Icon(Icons.Default.MenuBook, null) }, modifier = Modifier.clickable(enabled = ch.externalUrl.isBlank() || ch.source != "MangaDex") { openChapter(ch) })
                             }
