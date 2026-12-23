@@ -187,7 +187,12 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         try {
                                             translating = translating + i
                                             val result = ReaderEngine.translatePage(context, pages[i], target, source, readerReferer)
-                                            translationBlocks = translationBlocks + (i to result.second)
+                                            if (result.first > 0) {
+                                                translationBlocks = translationBlocks + (i to result.second)
+                                            } else {
+                                                translationBlocks = translationBlocks - i
+                                                error = "На странице ${i + 1} OCR не нашёл текст. Проверь язык оригинала в настройках."
+                                            }
                                         } catch (e: Exception) { error = "Страница ${i + 1}: ${e.message}" }
                                         translating = translating - i
                                     }
@@ -241,8 +246,13 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         translating = translating + index
                                         try {
                                             val result = ReaderEngine.translatePage(context, url, target, source, readerReferer)
-                                            translationBlocks = translationBlocks + (index to result.second)
-                                            if (result.first == 0) error = "На странице ${index + 1} текст не найден"
+                                            if (result.first > 0) {
+                                                translationBlocks = translationBlocks + (index to result.second)
+                                                error = ""
+                                            } else {
+                                                translationBlocks = translationBlocks - index
+                                                error = "На странице ${index + 1} OCR не нашёл текст. Проверь язык оригинала в настройках."
+                                            }
                                         } catch (e: Exception) { error = "OCR/перевод: ${e.message}" }
                                         translating = translating - index
                                     }
