@@ -30,11 +30,36 @@ object ReaderEngine {
         if (destination.exists() && destination.length() > 0) return destination
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             destination.parentFile?.mkdirs()
-            val request = Request.Builder().url(url).build()
-            http.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("Не удалось скачать страницу: HTTP ${response.code}")
-                response.body?.byteStream()?.use { input -> FileOutputStream(destination).use { output -> input.copyTo(output) } }
+            val requestBuilder = Request.Builder()
+                .url(url)
+                .header("User-Agent", "MangaTranslate/1.1")
+                .header("Accept", "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8")
+            if (url.contains("mangadex", ignoreCase = true) || url.contains("uploads.mangadex", ignoreCase = true)) {
+                requestBuilder.header("Referer", "https://mangadex.org/")
             }
+            var lastError: Exception? = null
+            repeat(3) { attempt ->
+                try {
+                    http.newCall(requestBuilder.build()).execute().use { response ->
+                        if (!response.isSuccessful) error("HTTP ${response.code}")
+                        val body = response.body ?: error("Пустой ответ сервера")
+                        val type = body.contentType()?.type.orEmpty()
+                        if (type != "image" && !body.contentType()?.subtype.orEmpty().contains("octet-stream")) {
+                            error("Сервер вернул не изображение (${body.contentType()})")
+                        }
+                        FileOutputStream(destination).use { output ->
+                            body.byteStream().use { input -> input.copyTo(output) }
+                        }
+                    }
+                    if (destination.length() < 1024L) error("Получен пустой или повреждённый файл")
+                    return@withContext
+                } catch (e: Exception) {
+                    lastError = e
+                    destination.delete()
+                    if (attempt < 2) kotlinx.coroutines.delay(500L * (attempt + 1))
+                }
+            }
+            throw IllegalStateException("Не удалось скачать страницу: ${lastError?.message ?: "ошибка сети"}", lastError)
         }
         return destination
     }
