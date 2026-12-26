@@ -95,98 +95,142 @@ object AsuraScansApi {
         }.reversed()
     }
 
-    // Respect Asura's image CDN rate limit: uncontrolled parallel Coil requests
-    // can cause most images in a chapter to fail.
+    // Share one dispatcher and pace every attempt, including retries.
     private val lastImageRequestNanos = AtomicLong(0L)
 
-    private fun paceImageRequests(chain: Interceptor.Chain): okhttp3.Response {
-        while (true) {
-            val now = System.nanoTime()
-            val previous = lastImageRequestNanos.get()
-            val waitNanos = 950_000_000L - (now - previous)
-            if (waitNanos > 0) {
-                try {
-                    Thread.sleep(waitNanos / 1_000_000L, (waitNanos % 1_000_000L).toInt())
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    throw IOException("Загрузка страницы прервана")
-                }
-            }
-            if (lastImageRequestNanos.compareAndSet(previous, System.nanoTime())) break
-        }
-        var response = chain.proceed(chain.request())
-        var retries = 0
-        while ((response.code == 429 || response.code == 503) && retries < 2) {
-            response.close()
-            try { Thread.sleep(1200L * (retries + 1)) }
+    private fun waitForImageRequest(chain: Interceptor.Chain, millis: Long) {
+        var remaining = millis
+        while (remaining > 0) {
+            if (chain.call().isCanceled()) throw IOException("Загрузка страницы отменена")
+            val chunk = minOf(remaining, 100L)
+            try { Thread.sleep(chunk) }
             catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                throw IOException("Повторная загрузка страницы прервана")
+                throw IOException("Загрузка страницы прервана")
             }
-            response = chain.proceed(chain.request())
-            retries++
+            remaining -= chunk
         }
-        return response
+        if (chain.call().isCanceled()) throw IOException("Загрузка страницы отменена")
     }
 
-    fun imageHttpClient(): OkHttpClient {
+    private fun awaitImageSlot(chain: Interceptor.Chain) {
+        while (true) {
+            if (chain.call().isCanceled()) throw IOException("Загрузка страницы отменена")
+            val now = System.nanoTime()
+            val previous = lastImageRequestNanos.get()
+            val waitNanos = if (previous == 0L) 0L else 950_000_000L - (now - previous)
+            if (waitNanos > 0L) {
+                waitForImageRequest(chain, (waitNanos + 999_999L) / 1_000_000L)
+            } else if (lastImageRequestNanos.compareAndSet(previous, now)) {
+                return
+            }
+        }
+    }
+
+    private fun paceImageRequests(chain: Interceptor.Chain): okhttp3.Response {
+        var retries = 0
+        while (true) {
+            awaitImageSlot(chain)
+            val response = chain.proceed(chain.request())
+            if (!(response.code == 429 || response.code == 503) || retries >= 2) return response
+            val header = response.header("Retry-After")
+            val seconds = header?.toLongOrNull()
+            // Don't automatically retry an imposed long or date-based wait.
+            if (header != null && (seconds == null || seconds !in 0L..5L)) return response
+            val waitMillis = maxOf(1200L * (retries + 1), (seconds ?: 0L) * 1000L)
+            response.close()
+            waitForImageRequest(chain, waitMillis)
+            retries++
+        }
+    }
+
+    private val sharedImageClient: OkHttpClient by lazy {
         val dispatcher = Dispatcher().apply {
             maxRequests = 4
             maxRequestsPerHost = 2
         }
-        return client.newBuilder()
+        client.newBuilder()
             .dispatcher(dispatcher)
-            .addInterceptor(::paceImageRequests)
+            // Decode only the final response, after network retries have completed.
             .addInterceptor(::unscrambleImage)
+            .addInterceptor(::paceImageRequests)
             .build()
     }
+
+    fun imageHttpClient(): OkHttpClient = sharedImageClient
 
     private fun unscrambleImage(chain: Interceptor.Chain): okhttp3.Response {
         val request = chain.request()
         val response = chain.proceed(request)
+        // Preserve HTTP errors for the caller. Never try to decode a 429/503 HTML body.
+        if (!response.isSuccessful) return response
         val fragment = request.url.fragment ?: return response
         if (!fragment.startsWith("{")) return response
-        val metadata = JSONObject(fragment)
-        val tiles = metadata.optJSONArray("tiles") ?: return response
+
+        val body = response.body
+        val bytes = response.use {
+            val stream = body?.source() ?: throw IOException("Пустое изображение")
+            val byteLimit = 24L * 1024 * 1024
+            if (stream.request(byteLimit + 1L)) throw IOException("Слишком большой файл изображения")
+            stream.readByteArray()
+        }
+        val metadata = try { JSONObject(fragment) }
+        catch (e: org.json.JSONException) { throw IOException("Некорректные метаданные страницы", e) }
+        val tiles = metadata.optJSONArray("tiles") ?: throw IOException("Нет схемы страницы")
         val cols = metadata.optInt("tileCols", 4)
         val rows = metadata.optInt("tileRows", 5)
-        if (cols <= 0 || rows <= 0 || tiles.length() != cols * rows) {
-            response.close()
+        if (cols !in 1..64 || rows !in 1..64 || tiles.length() != cols * rows) {
             throw IOException("Некорректная схема плиток Asura Scans")
         }
-        val source = response.use { res ->
-            BitmapFactory.decodeStream(res.body?.byteStream())
-        } ?: throw IOException("Не удалось декодировать страницу Asura Scans")
-        val tileW = source.width / cols
-        val tileH = source.height / rows
-        if (tileW <= 0 || tileH <= 0) {
-            source.recycle()
-            throw IOException("Некорректный размер плиток Asura Scans")
+        val indexes = (0 until tiles.length()).map { tiles.optInt(it, -1) }
+        if (indexes.any { it !in 0 until cols * rows } || indexes.toSet().size != indexes.size) {
+            throw IOException("Некорректные индексы плиток Asura Scans")
         }
-        val output = Bitmap.createBitmap(tileW * cols, tileH * rows, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-        for (w in 0 until tiles.length()) {
-            val j = tiles.optInt(w, -1)
-            if (j !in 0 until cols * rows) {
-                source.recycle(); output.recycle()
-                throw IOException("Некорректный индекс плитки Asura Scans")
-            }
-            val srcCol = w % cols
-            val srcRow = w / cols
-            val dstCol = j % cols
-            val dstRow = j / cols
-            val srcRect = Rect(srcCol * tileW, srcRow * tileH, (srcCol + 1) * tileW, (srcRow + 1) * tileH)
-            val dstRect = Rect(dstCol * tileW, dstRow * tileH, (dstCol + 1) * tileW, (dstRow + 1) * tileH)
-            canvas.drawBitmap(source, srcRect, dstRect, null)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("Не удалось декодировать страницу Asura Scans")
+        var sample = 1
+        while (bounds.outWidth / sample > 4096 || bounds.outHeight / sample > 8192 ||
+            (bounds.outWidth.toLong() / sample) * (bounds.outHeight.toLong() / sample) > 6_000_000L) {
+            sample *= 2
         }
-        val buffer = Buffer().apply {
-            output.compress(Bitmap.CompressFormat.WEBP, 100, outputStream())
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        source.recycle()
-        output.recycle()
-        return response.newBuilder()
-            .body(buffer.asResponseBody("image/webp".toMediaType()))
-            .build()
+        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            ?: throw IOException("Не удалось декодировать страницу Asura Scans")
+        try {
+            val tileW = source.width / cols
+            val tileH = source.height / rows
+            if (tileW <= 0 || tileH <= 0) throw IOException("Некорректный размер плиток Asura Scans")
+            val output = Bitmap.createBitmap(tileW * cols, tileH * rows, Bitmap.Config.ARGB_8888)
+            try {
+                val canvas = Canvas(output)
+                for ((w, j) in indexes.withIndex()) {
+                    val srcCol = w % cols
+                    val srcRow = w / cols
+                    val dstCol = j % cols
+                    val dstRow = j / cols
+                    val srcRect = Rect(srcCol * tileW, srcRow * tileH, (srcCol + 1) * tileW, (srcRow + 1) * tileH)
+                    val dstRect = Rect(dstCol * tileW, dstRow * tileH, (dstCol + 1) * tileW, (dstRow + 1) * tileH)
+                    canvas.drawBitmap(source, srcRect, dstRect, null)
+                }
+                val buffer = Buffer()
+                if (!output.compress(Bitmap.CompressFormat.WEBP, 94, buffer.outputStream())) {
+                    throw IOException("Не удалось подготовить изображение")
+                }
+                val length = buffer.size
+                return response.newBuilder()
+                    .removeHeader("Content-Encoding")
+                    .removeHeader("Content-Length")
+                    .removeHeader("Content-Type")
+                    .header("Content-Type", "image/webp")
+                    .header("Content-Length", length.toString())
+                    .body(buffer.asResponseBody("image/webp".toMediaType(), length))
+                    .build()
+            } finally { output.recycle() }
+        } finally { source.recycle() }
     }
 
     suspend fun pages(chapterUrl: String): List<String> {

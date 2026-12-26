@@ -34,6 +34,7 @@ import coil.memory.MemoryCache
 import coil.disk.DiskCache
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import coil.request.CachePolicy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -83,7 +84,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var pages by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var failedImages by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var downloaded by remember { mutableStateOf(prefs.getStringSet("downloads", emptySet())?.toSet() ?: emptySet()) }
     var bookmarks by remember { mutableStateOf(prefs.getStringSet("bookmarks", emptySet())?.toSet() ?: emptySet()) }
     var translationBlocks by remember { mutableStateOf<Map<Int, List<TranslationBlock>>>(emptyMap()) }
@@ -95,7 +95,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
         ImageLoader.Builder(context)
             .okHttpClient(AsuraScansApi.imageHttpClient())
             .memoryCache { MemoryCache.Builder(context).maxSizePercent(0.20).build() }
-            .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("reader_images")).maxSizeBytes(250L * 1024 * 1024).build() }
+            .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("reader_images_v2")).maxSizeBytes(250L * 1024 * 1024).build() }
             .crossfade(false)
             .build()
     }
@@ -157,7 +157,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 }
                 if (remotePages.isEmpty()) error("Источник не вернул прямые изображения страниц этой главы.")
                 else pages = remotePages
-                failedImages = emptySet()
             } catch (e: Exception) {
                 error = e.message ?: "Не удалось открыть страницы главы"
                 pages = emptyList()
@@ -213,14 +212,39 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         items(pages.size, key = { index -> "$chapterId-$index" }) { index ->
                             val url = pages[index]
                             val model = if (url.startsWith("/")) File(url) else url
-                                            val imageRatio = imageRatios[index] ?: remember(url) {
+                            val imageRatio = imageRatios[index] ?: remember(url) {
                                 val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                                 if (!url.startsWith("http")) BitmapFactory.decodeFile(url, options)
                                 if (options.outWidth > 0 && options.outHeight > 0) options.outWidth.toFloat() / options.outHeight.toFloat() else 0.70f
                             }
-                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio).background(Color.Black).clipToBounds()) {
-                                AsyncImage(model = ImageRequest.Builder(context).data(model).size(coil.size.Size(2048, 8192)).crossfade(false).addHeader("Referer", readerReferer ?: "https://mangadex.org/").addHeader("User-Agent", "MangaTranslate/1.0").build(), imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                            var retryAttempt by remember(url) { mutableIntStateOf(0) }
+                            var pageLoading by remember(url, retryAttempt) { mutableStateOf(true) }
+                            var pageFailed by remember(url, retryAttempt) { mutableStateOf(false) }
+                            val imageRequest = remember(url, readerReferer, retryAttempt) {
+                                ImageRequest.Builder(context).data(model).size(coil.size.Size(2048, 8192))
+                                    .crossfade(false)
+                                    .addHeader("Referer", readerReferer ?: "https://mangadex.org/")
+                                    .addHeader("User-Agent", "MangaTranslate/1.0")
+                                    .apply {
+                                        if (url.startsWith("https://")) {
+                                            // Include full URL/metadata; isolate old cached responses.
+                                            diskCacheKey("reader-v2:$url")
+                                            memoryCacheKey("reader-v2:$url")
+                                        }
+                                        if (retryAttempt > 0) {
+                                            diskCachePolicy(CachePolicy.WRITE_ONLY)
+                                            memoryCachePolicy(CachePolicy.WRITE_ONLY)
+                                        }
+                                    }.build()
+                            }
+                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio)
+                                .background(if (pageLoading || pageFailed) MaterialTheme.colorScheme.surfaceVariant else Color.Black).clipToBounds()) {
+                                key(retryAttempt) {
+                                AsyncImage(model = imageRequest, imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
+                                    onLoading = { pageLoading = true; pageFailed = false },
                                     onSuccess = { state ->
+                                    pageLoading = false
+                                    pageFailed = false
                                     val size = state.painter.intrinsicSize
                                     if (size.width > 0f && size.height > 0f) {
                                         val ratio = size.width / size.height
@@ -231,8 +255,20 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                             imageSizes = imageSizes + (index to (widthPx to heightPx))
                                         }
                                     }
-                                }, onError = { failedImages = failedImages + index })
-                                if (index in failedImages) Text("Не удалось загрузить изображение. Проверь интернет или выбери другую главу.", color = Color.White, modifier = Modifier.align(Alignment.Center).padding(20.dp))
+                                }, onError = { pageLoading = false; pageFailed = true })
+                                }
+                                if (pageLoading || pageFailed) {
+                                    Column(Modifier.align(Alignment.Center).padding(12.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally) {
+                                        if (pageLoading) {
+                                            CircularProgressIndicator(Modifier.size(28.dp))
+                                            Text("Загрузка страницы ${index + 1}…", modifier = Modifier.padding(top = 8.dp))
+                                        } else {
+                                            Text("Не удалось загрузить страницу ${index + 1}", color = MaterialTheme.colorScheme.error)
+                                            Button(onClick = { retryAttempt++ }) { Text("Повторить") }
+                                        }
+                                    }
+                                }
                                 if (false) translationBlocks[index]?.forEach { block ->
                                     val x = maxWidth * block.x.coerceIn(0f, 0.98f)
                                     val y = maxHeight * block.y.coerceIn(0f, 0.98f)
@@ -470,7 +506,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Нажмите, чтобы читать офлайн") }, leadingContent = { Icon(Icons.Default.DownloadDone, null) }, modifier = Modifier.clickable {
                             val dir = File(context.filesDir, "chapters/$id")
                             val localPages = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.map { it.absolutePath } ?: emptyList()
-                            if (localPages.isNotEmpty()) { chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = ""; failedImages = emptySet() }
+                            if (localPages.isNotEmpty()) { chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = "" }
                             else error = "Файлы главы не найдены"
                         }, trailingContent = { IconButton(onClick = {
                             File(context.filesDir, "chapters/$id").deleteRecursively()
