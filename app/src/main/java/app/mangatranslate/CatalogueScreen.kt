@@ -104,6 +104,9 @@ internal fun CatalogueScreen(
     rankingError: String = "",
     onRetryRanking: () -> Unit = {},
     onRankingClick: (String) -> Unit = {},
+    libraryItems: List<MangaItem>? = null,
+    favoriteKeys: Set<String> = emptySet(),
+    onFavorite: (MangaItem) -> Unit = {},
     onChapter: (MangaItem, ChapterItem) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -117,7 +120,11 @@ internal fun CatalogueScreen(
                 Text("Выбирай историю и читай в своём темпе.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
-        item {
+        if (libraryItems != null) item {
+            Text("Моя библиотека · ${libraryItems.size}", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (libraryItems.isEmpty()) Text("Сохраняй манхву кнопкой закладки в поиске или читалке.")
+        }
+        if (libraryItems == null) item {
             OutlinedTextField(value = state.query, onValueChange = { state.query = it },
                 modifier = Modifier.fillMaxWidth(), placeholder = { Text("Название манхвы") }, singleLine = true,
                 shape = RoundedCornerShape(22.dp),
@@ -153,8 +160,8 @@ internal fun CatalogueScreen(
         }
         if (state.searching) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (state.error.isNotBlank()) item { Text(state.error, color = MaterialTheme.colorScheme.error) }
-        if (state.results.isNotEmpty()) item { Text("Результаты · ${state.results.size}", style = MaterialTheme.typography.titleMedium) }
-        state.results.forEach { manga ->
+        if (libraryItems == null && state.results.isNotEmpty()) item { Text("Результаты · ${state.results.size}", style = MaterialTheme.typography.titleMedium) }
+        (libraryItems ?: state.results).forEach { manga ->
             item(key = "series:${manga.id}") {
                 val isOpen = state.expanded == manga.id
                 ElevatedCard(onClick = { state.toggle(scope, manga) }, modifier = Modifier.fillMaxWidth(),
@@ -165,6 +172,11 @@ internal fun CatalogueScreen(
                             Text(manga.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 3)
                             Text(state.chapterCache[manga.id]?.let { "${it.size} глав" } ?: "Открыть главы",
                                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                        }
+                        IconButton(onClick = { onFavorite(manga) }) {
+                            Icon(if (MangaLibrary.key(manga) in favoriteKeys) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
+                                if (MangaLibrary.key(manga) in favoriteKeys) "Убрать из библиотеки" else "Сохранить манхву",
+                                tint = MaterialTheme.colorScheme.primary)
                         }
                         Icon(if (isOpen) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                             if (isOpen) "Свернуть главы" else "Развернуть главы")
@@ -191,7 +203,7 @@ internal fun CatalogueScreen(
                 }
             }
         }
-        if (!showRanking && state.results.isEmpty() && !state.searching && state.error.isBlank()) item {
+        if (libraryItems == null && !showRanking && state.results.isEmpty() && !state.searching && state.error.isBlank()) item {
             Text("Найди произведение по названию", color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

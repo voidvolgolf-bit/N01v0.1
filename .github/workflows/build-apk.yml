@@ -39,10 +39,11 @@ jobs:
           assert 'Bitmap.createBitmap(bitmap, 0, range.first' in renderer
           assert asura.index('.addInterceptor(::unscrambleImage)') < asura.index('.addInterceptor(::paceImageRequests)')
           assert 'if (!response.isSuccessful) return response' in asura and 'Retry-After' in asura
-          assert 'PageTranslator.translate(context, bitmap, url, source)' in source
+          assert 'PageTranslator.translate(context, bitmap, url, source, cloud, geminiKey, chapterId' in source
           assert 'drawReplacement(original, canvas, block)' in translation and 'StaticLayout.Builder.obtain' in translation
           assert 'setTargetLanguage(TranslateLanguage.RUSSIAN)' in translation and 'ocrWindows(bitmap.height)' in translation
-          assert 'saveBookmarkMeta' in source and 'readBookmarkMeta' in source
+          assert 'MangaLibrary.save' in source and 'libraryItems = favorites' in source
+          assert 'GeminiTranslator.translate' in translation and 'ru_text_v2' in translation
           assert 'android:icon="@mipmap/ic_launcher"' in Path("app/src/main/AndroidManifest.xml").read_text()
           print("PASS reader rendering, Asura HTTP, catalogue toggle, contextual replacement, bookmark metadata and launcher icon checks")
           PY

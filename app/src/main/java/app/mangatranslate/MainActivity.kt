@@ -66,26 +66,36 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     val scope = rememberCoroutineScope()
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
     var source by remember { mutableStateOf(prefs.getString("source", "English") ?: "English") }
+    var cloud by remember { mutableStateOf(prefs.getBoolean("gemini_cloud", true)) }
+    var geminiKey by remember { mutableStateOf(TranslationKey.read(context)) }
+    var keyDraft by remember { mutableStateOf("") }
+    var keyStatus by remember { mutableStateOf("") }
     var overlay by remember { mutableStateOf(prefs.getBoolean("translate_ru", true)) }
     var autoScroll by remember { mutableStateOf(prefs.getBoolean("autoscroll", false)) }
     var speed by remember { mutableFloatStateOf(prefs.getFloat("speed", 30f)) }
     var tab by remember { mutableIntStateOf(0) }
     val homeCatalogue = remember { CatalogueState() }
     val searchCatalogue = remember { CatalogueState() }
+    val libraryCatalogue = remember { CatalogueState() }
     var topManhwa by remember { mutableStateOf<List<TopManhwaItem>>(emptyList()) }
     var readerReferer by remember { mutableStateOf<String?>(null) }
     var imageSizes by remember { mutableStateOf<Map<Int, Pair<Int, Int>>>(emptyMap()) }
     var readerTitle by remember { mutableStateOf("") }
     var chapterId by remember { mutableStateOf("") }
-    var activeChapter by remember { mutableStateOf<ChapterItem?>(null) }
-    var activeMangaTitle by remember { mutableStateOf("") }
+    var activeManga by remember { mutableStateOf<MangaItem?>(null) }
     var chapterJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var chapterGeneration by remember { mutableIntStateOf(0) }
     var pages by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var downloaded by remember { mutableStateOf(prefs.getStringSet("downloads", emptySet())?.toSet() ?: emptySet()) }
-    var bookmarks by remember { mutableStateOf(prefs.getStringSet("bookmarks", emptySet())?.toSet() ?: emptySet()) }
+    var favorites by remember { mutableStateOf(MangaLibrary.read(prefs)) }
+    val favoriteKeys = favorites.map { MangaLibrary.key(it) }.toSet()
+    fun toggleFavorite(manga: MangaItem) {
+        val key = MangaLibrary.key(manga)
+        favorites = if (key in favoriteKeys) favorites.filterNot { MangaLibrary.key(it) == key } else listOf(manga) + favorites
+        MangaLibrary.save(prefs, favorites)
+    }
     var reader by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val readerImageLoader = remember(context) {
@@ -132,14 +142,14 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     }
 
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
-    fun openChapter(ch: ChapterItem, mangaTitle: String = "") {
+    fun openChapter(ch: ChapterItem, manga: MangaItem? = null) {
         chapterJob?.cancel()
         val ticket = ++chapterGeneration
         chapterJob = scope.launch {
             loading = true
             error = ""
-            activeChapter = ch
-            activeMangaTitle = mangaTitle
+            activeManga = manga
+            val mangaTitle = manga?.title.orEmpty()
             readerTitle = if (mangaTitle.isBlank()) ch.title else "$mangaTitle · ${ch.title}"
             chapterId = ch.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
             reader = true
@@ -187,18 +197,9 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     },
                     navigationIcon = { if (reader) IconButton(onClick = { closeReader() }) { Icon(Icons.Default.ArrowBack, "Назад") } },
                     actions = {
-                        if (reader && activeChapter != null) IconButton(onClick = {
-                            val ch = activeChapter ?: return@IconButton
-                            val next = bookmarks.toMutableSet()
-                            if (chapterId in next) {
-                                next.remove(chapterId)
-                                prefs.edit().remove("bookmark_meta_$chapterId").apply()
-                            } else {
-                                next.add(chapterId)
-                                saveBookmarkMeta(prefs, chapterId, ch, activeMangaTitle)
-                            }
-                            bookmarks = next; saveSet("bookmarks", next)
-                        }) { Icon(if (chapterId in bookmarks) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, "Закладка") }
+                        if (reader && activeManga != null) IconButton(onClick = {
+                            activeManga?.let { toggleFavorite(it) }
+                        }) { Icon(if (activeManga?.let { MangaLibrary.key(it) in favoriteKeys } == true) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, "Сохранить манхву") }
                         else if (!reader) IconButton(onClick = { tab = 3 }) { Icon(Icons.Default.Settings, "Настройки") }
                     }
                 )
@@ -207,7 +208,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 if (!reader) NavigationBar {
                     NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Главная") })
                     NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Default.Search, null) }, label = { Text("Поиск") })
-                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Bookmarks, null) }, label = { Text("Закладки") })
+                    NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Bookmarks, null) }, label = { Text("Библиотека") })
                     NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("Загрузки") })
                     NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Настройки") })
                 }
@@ -245,9 +246,9 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             var retryAttempt by remember(url) { mutableIntStateOf(0) }
                             var prepared by remember(url, retryAttempt) { mutableStateOf<PreparedReaderPage?>(null) }
                             var originalBitmap by remember(url, retryAttempt) { mutableStateOf<Bitmap?>(null) }
-                            var translated by remember(url, retryAttempt, source) { mutableStateOf<TranslatedPage?>(null) }
-                            var translationStatus by remember(url, retryAttempt, source) { mutableStateOf("") }
-                            var translationRetry by remember(url, retryAttempt, source) { mutableIntStateOf(0) }
+                            var translated by remember(url, retryAttempt, source, cloud, geminiKey) { mutableStateOf<TranslatedPage?>(null) }
+                            var translationStatus by remember(url, retryAttempt, source, cloud, geminiKey) { mutableStateOf("") }
+                            var translationRetry by remember(url, retryAttempt, source, cloud, geminiKey) { mutableIntStateOf(0) }
                             var pageError by remember(url, retryAttempt) { mutableStateOf<String?>(null) }
                             val imageRequest = remember(url, readerReferer, retryAttempt) {
                                 ImageRequest.Builder(context).data(model).size(coil.size.Size(2048, 8192))
@@ -289,17 +290,18 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     pageError = "Недостаточно памяти для страницы ${index + 1}"
                                 }
                             }
-                            LaunchedEffect(originalBitmap, overlay, source, translationRetry) {
+                            LaunchedEffect(originalBitmap, overlay, source, cloud, geminiKey, translationRetry) {
                                 val bitmap = originalBitmap ?: return@LaunchedEffect
                                 if (!overlay || translated != null || chapterId == "reader-diagnostic-v3") return@LaunchedEffect
-                                translationStatus = "Перевод страницы… при первом запуске загружается языковая модель"
+                                translationStatus = if (cloud) "Контекстный перевод Gemini…" else "Офлайн-перевод…"
                                 try {
-                                    val result = PageTranslator.translate(context, bitmap, url, source)
+                                    val result = PageTranslator.translate(context, bitmap, url, source, cloud, geminiKey, chapterId, activeManga?.title.orEmpty(), index)
                                     translated = result
                                     translationStatus = if (result.replaced == 0) "Нет распознанного текста для замены"
                                         else if (result.skipped > 0) "Переведено: ${result.replaced} · не поместилось: ${result.skipped}" else ""
                                 } catch (e: CancellationException) { throw e }
-                                catch (e: Exception) { translationStatus = "Не удалось перевести. Проверь интернет для загрузки модели."; }
+                                catch (e: TranslationFailure) { translationStatus = e.message ?: "Не удалось перевести." }
+                                catch (e: Exception) { translationStatus = "Не удалось перевести. Проверь интернет и повтори." }
                                 catch (_: OutOfMemoryError) { translationStatus = "Недостаточно памяти для перевода." }
                             }
                             val page = if (overlay) translated?.page ?: prepared else prepared
@@ -316,7 +318,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                             verticalAlignment = Alignment.CenterVertically) {
                                             Text(translationStatus, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            if (translationStatus.startsWith("Не удалось") || translationStatus.startsWith("Недостаточно"))
+                                            if (translated == null && !translationStatus.endsWith("…"))
                                                 TextButton(onClick = { translationRetry++ }) { Text("Повторить") }
                                         }
                                     }
@@ -360,28 +362,11 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     onRankingClick = { title ->
                         tab = 4
                         searchCatalogue.search(scope, title)
-                    }, onChapter = { manga, ch -> openChapter(ch, manga.title) })
+                    }, favoriteKeys = favoriteKeys, onFavorite = ::toggleFavorite, onChapter = { manga, ch -> openChapter(ch, manga) })
                 4 -> CatalogueScreen(searchCatalogue, Modifier.padding(padding),
-                    onChapter = { manga, ch -> openChapter(ch, manga.title) })
-                1 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
-                    Text("Закладки", style = MaterialTheme.typography.titleLarge)
-                    if (bookmarks.isEmpty()) Text("Здесь будут сохранённые главы.")
-                    else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(bookmarks.toList().sorted()) { id ->
-                            val saved = readBookmarkMeta(prefs, id)
-                            ElevatedCard(Modifier.fillMaxWidth()) {
-                                ListItem(headlineContent = { Text(saved?.let { it.second.ifBlank { it.first.title } } ?: "Старая закладка") },
-                                    supportingContent = { Text(saved?.first?.title ?: "Добавь главу повторно") },
-                                    leadingContent = { Icon(Icons.Default.Bookmark, null, tint = MaterialTheme.colorScheme.primary) },
-                                    modifier = Modifier.clickable(enabled = saved != null) { saved?.let { openChapter(it.first, it.second) } },
-                                    trailingContent = { IconButton(onClick = {
-                                        bookmarks = bookmarks - id; saveSet("bookmarks", bookmarks)
-                                        prefs.edit().remove("bookmark_meta_$id").apply()
-                                    }) { Icon(Icons.Default.Delete, "Удалить") } })
-                            }
-                        }
-                    }
-                }
+                    favoriteKeys = favoriteKeys, onFavorite = ::toggleFavorite, onChapter = { manga, ch -> openChapter(ch, manga) })
+                1 -> CatalogueScreen(libraryCatalogue, Modifier.padding(padding), libraryItems = favorites,
+                    favoriteKeys = favoriteKeys, onFavorite = ::toggleFavorite, onChapter = { manga, ch -> openChapter(ch, manga) })
                 2 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                     Text("Загрузки", style = MaterialTheme.typography.titleLarge)
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(vertical = 8.dp))
@@ -390,7 +375,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Нажмите, чтобы читать офлайн") }, leadingContent = { Icon(Icons.Default.DownloadDone, null) }, modifier = Modifier.clickable {
                             val dir = File(context.filesDir, "chapters/$id")
                             val localPages = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.map { it.absolutePath } ?: emptyList()
-                            if (localPages.isNotEmpty()) { activeChapter = null; chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = ""; imageSizes = emptyMap() }
+                            if (localPages.isNotEmpty()) { activeManga = null; chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = ""; imageSizes = emptyMap() }
                             else error = "Файлы главы не найдены"
                         }, trailingContent = { IconButton(onClick = {
                             File(context.filesDir, "chapters/$id").deleteRecursively()
@@ -405,6 +390,30 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     HorizontalDivider(Modifier.padding(vertical = 12.dp))
                     Text("Чтение и перевод", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     SettingSwitch("Переводить страницы на русский", overlay) { overlay = it; prefs.edit().putBoolean("translate_ru", it).apply() }
+                    Text("Модель перевода", style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(selected = cloud, onClick = { cloud = true; prefs.edit().putBoolean("gemini_cloud", true).apply() }, label = { Text("Gemini · качество") })
+                        FilterChip(selected = !cloud, onClick = { cloud = false; prefs.edit().putBoolean("gemini_cloud", false).apply() }, label = { Text("ML Kit · офлайн") })
+                    }
+                    if (cloud) {
+                        Text(if (geminiKey.isBlank()) "Ключ Gemini не настроен" else "Ключ Gemini сохранён", color = MaterialTheme.colorScheme.primary)
+                        Text("Создай ключ в бесплатном проекте Google AI Studio без подключения оплаты. Отправляется только распознанный текст и контекст; Google может использовать данные бесплатной квоты для улучшения сервиса.", style = MaterialTheme.typography.bodySmall)
+                        TextButton(onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://aistudio.google.com/apikey"))) } }) { Text("Получить API-ключ") }
+                        OutlinedTextField(value = keyDraft, onValueChange = { keyDraft = it }, singleLine = true,
+                            modifier = Modifier.fillMaxWidth(), label = { Text("API-ключ Gemini") },
+                            visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation())
+                        Row {
+                            Button(enabled = keyDraft.isNotBlank(), onClick = {
+                                try { TranslationKey.save(context, keyDraft); geminiKey = keyDraft.trim(); keyDraft = ""; keyStatus = "Ключ сохранён." }
+                                catch (_: Exception) { keyStatus = "Не удалось сохранить ключ." }
+                            }) { Text("Сохранить") }
+                            TextButton(enabled = geminiKey.isNotBlank(), onClick = {
+                                try { TranslationKey.save(context, ""); geminiKey = ""; keyDraft = ""; keyStatus = "Ключ удалён." }
+                                catch (_: Exception) { keyStatus = "Не удалось удалить ключ." }
+                            }) { Text("Удалить") }
+                        }
+                        if (keyStatus.isNotBlank()) Text(keyStatus, style = MaterialTheme.typography.bodySmall)
+                    }
                     Text("Язык текста в манхве", style = MaterialTheme.typography.labelLarge)
                     val languages = listOf("English" to "Английский", "Korean" to "Корейский", "Japanese" to "Японский", "Chinese" to "Китайский")
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -412,7 +421,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             FilterChip(selected = source == key, onClick = { source = key; prefs.edit().putString("source", key).apply() }, label = { Text(label) })
                         }
                     }
-                    Text("Первая загрузка модели требует интернета. Затем перевод выполняется на устройстве.",
+                    Text(if (cloud) "Переводим реплики вместе с контекстом страницы; повторные переводы берутся из кэша. Бесплатная квота ограничена." else "Первая загрузка модели требует интернета. Затем перевод выполняется на устройстве.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     SettingSwitch("Автопрокрутка в читалке", autoScroll) { autoScroll = it; prefs.edit().putBoolean("autoscroll", it).apply() }
                     Text("Скорость автопрокрутки: ${speed.toInt()}", modifier = Modifier.padding(top = 12.dp))
@@ -421,7 +430,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         scope.launch {
                             try {
                                 val file = withContext(Dispatchers.IO) { createReaderDiagnostic(context.cacheDir) }
-                                activeChapter = null
+                                activeManga = null
                                 chapterId = "reader-diagnostic-v3"
                                 readerTitle = "Проверка длинной страницы"
                                 readerReferer = null
@@ -436,7 +445,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         }
                     }) { Text("Проверка длинной страницы") }
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                    Text("Версия 1.1.0 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
+                    Text("Версия 1.2.0 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
                 }
             }
         }
@@ -451,16 +460,3 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     }
 }
 
-
-private fun saveBookmarkMeta(prefs: android.content.SharedPreferences, id: String, ch: ChapterItem, title: String) {
-    val json = org.json.JSONObject().put("id", ch.id).put("title", ch.title).put("chapter", ch.chapter)
-        .put("url", ch.externalUrl).put("source", ch.source).put("manga", title)
-    prefs.edit().putString("bookmark_meta_$id", json.toString()).apply()
-}
-
-private fun readBookmarkMeta(prefs: android.content.SharedPreferences, id: String): Pair<ChapterItem, String>? = runCatching {
-    val raw = prefs.getString("bookmark_meta_$id", null) ?: return@runCatching null
-    val json = org.json.JSONObject(raw)
-    ChapterItem(json.getString("id"), json.getString("title"), json.optString("chapter"),
-        json.optString("url"), json.optString("source")) to json.optString("manga")
-}.getOrNull()

@@ -48,19 +48,32 @@ internal data class TranslatedPage(val page: PreparedReaderPage, val replaced: I
 
 internal object PageTranslator {
     private val gate = Mutex()
+    private val contexts = LinkedHashMap<Pair<String, Int>, List<String>>()
 
-    suspend fun translate(context: Context, original: Bitmap, id: String, language: String): TranslatedPage =
+    suspend fun translate(context: Context, original: Bitmap, id: String, language: String, cloud: Boolean, key: String, chapter: String, title: String, index: Int): TranslatedPage =
         withContext(Dispatchers.Default) {
             gate.withLock {
                 // Use the very bitmap already decoded by the reader: no extra network image request.
-                val folder = File(context.cacheDir, "ru_text_v1")
+                val folder = File(context.cacheDir, "ru_text_v2")
                 val digest = MessageDigest.getInstance("SHA-256")
-                    .digest("$id|${original.width}|${original.height}|$language|ru".toByteArray())
+                    .digest("$id|${original.width}|${original.height}|$language|ru|${if (cloud) GeminiTranslator.MODEL else "offline"}".toByteArray())
                     .joinToString("") { "%02x".format(it) }
                 val file = File(folder, "$digest.json")
                 val cached = withContext(Dispatchers.IO) { readCache(file) }
-                val blocks = cached ?: recognizeAndTranslate(original, language).also { result ->
+                val blocks = cached ?: run {
+                    if (cloud && key.isBlank()) throw TranslationFailure("Добавь бесплатный API-ключ Gemini в настройках.")
+                    val recognized = recognize(original, language)
+                    if (cloud && recognized.isNotEmpty()) {
+                        val previous = contexts[chapter to (index - 1)].orEmpty()
+                        val translated = GeminiTranslator.translate(key, language, title, recognized.map { it.text }, previous)
+                        recognized.zip(translated).map { (item, text) -> LocalText(text, item.rect) }
+                    } else if (cloud) emptyList() else translateOffline(recognized, language)
+                }.also { result ->
                     withContext(Dispatchers.IO) { writeCache(folder, file, result) }
+                }
+                if (cloud) {
+                    contexts[chapter to index] = blocks.map { it.text }.takeLast(16)
+                    while (contexts.size > 40) contexts.remove(contexts.keys.first())
                 }
                 currentCoroutineContext().ensureActive()
                 val output = original.copy(Bitmap.Config.ARGB_8888, true)
@@ -82,31 +95,26 @@ internal object PageTranslator {
             }
         }
 
-    private suspend fun recognizeAndTranslate(bitmap: Bitmap, language: String): List<LocalText> {
+    private suspend fun recognize(bitmap: Bitmap, language: String): List<LocalText> {
         val recognizer = when (language) {
             "Japanese" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
             "Chinese" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
             "Korean" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
             else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
         }
-        val from = when (language) {
-            "Japanese" -> TranslateLanguage.JAPANESE
-            "Chinese" -> TranslateLanguage.CHINESE
-            "Korean" -> TranslateLanguage.KOREAN
-            else -> TranslateLanguage.ENGLISH
-        }
-        val translator = Translation.getClient(TranslatorOptions.Builder()
-            .setSourceLanguage(from).setTargetLanguage(TranslateLanguage.RUSSIAN).build())
         try {
             val recognized = mutableListOf<LocalText>()
             for (window in ocrWindows(bitmap.height)) {
                 currentCoroutineContext().ensureActive()
                 val crop = Bitmap.createBitmap(bitmap, 0, window.top, bitmap.width, window.bottom - window.top)
                 try {
-                    val result = recognizer.process(InputImage.fromBitmap(crop, 0)).awaitCompletion()
+                    val scale = (1000f / crop.width).coerceIn(1f, 2f)
+                    val input = if (scale > 1f) Bitmap.createScaledBitmap(crop, (crop.width * scale).toInt(), (crop.height * scale).toInt(), true) else crop
+                    val result = try { recognizer.process(InputImage.fromBitmap(input, 0)).awaitCompletion() }
+                        finally { if (input !== crop) input.recycle() }
                     for (block in result.textBlocks) {
                         val rect = block.boundingBox ?: continue
-                        val global = Rect(rect.left, rect.top + window.top, rect.right, rect.bottom + window.top)
+                        val global = Rect((rect.left / scale).toInt(), (rect.top / scale).toInt() + window.top, (rect.right / scale).toInt(), (rect.bottom / scale).toInt() + window.top)
                         // Overlapping OCR windows: give ownership to the window containing the block center.
                         if (global.centerY() !in window.ownerTop until window.ownerBottom) continue
                         val text = block.text.replace(Regex("\\s+"), " ").trim()
@@ -116,7 +124,21 @@ internal object PageTranslator {
                     }
                 } finally { if (crop !== bitmap) crop.recycle() }
             }
-            if (recognized.isEmpty()) return emptyList()
+            return recognized.sortedWith(compareBy<LocalText> { it.rect.top }.thenBy { it.rect.left })
+        } finally { recognizer.close() }
+    }
+
+    private suspend fun translateOffline(recognized: List<LocalText>, language: String): List<LocalText> {
+        if (recognized.isEmpty()) return emptyList()
+        val from = when (language) {
+            "Japanese" -> TranslateLanguage.JAPANESE
+            "Chinese" -> TranslateLanguage.CHINESE
+            "Korean" -> TranslateLanguage.KOREAN
+            else -> TranslateLanguage.ENGLISH
+        }
+        val translator = Translation.getClient(TranslatorOptions.Builder()
+            .setSourceLanguage(from).setTargetLanguage(TranslateLanguage.RUSSIAN).build())
+        try {
             // The language model downloads only when needed. The text is translated on-device.
             translator.downloadModelIfNeeded(DownloadConditions.Builder().build()).awaitCompletion()
             val repeated = mutableMapOf<String, String>()
@@ -128,7 +150,6 @@ internal object PageTranslator {
                 else LocalText(translated, item.rect)
             }
         } finally {
-            recognizer.close()
             translator.close()
         }
     }
