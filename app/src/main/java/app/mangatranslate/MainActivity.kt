@@ -459,7 +459,7 @@ private fun saveBookmarkMeta(prefs: android.content.SharedPreferences, id: Strin
 }
 
 private fun readBookmarkMeta(prefs: android.content.SharedPreferences, id: String): Pair<ChapterItem, String>? = runCatching {
-    val raw = prefs.getString("bookmark_meta_$id", null) ?: return null
+    val raw = prefs.getString("bookmark_meta_$id", null) ?: return@runCatching null
     val json = org.json.JSONObject(raw)
     ChapterItem(json.getString("id"), json.getString("title"), json.optString("chapter"),
         json.optString("url"), json.optString("source")) to json.optString("manga")

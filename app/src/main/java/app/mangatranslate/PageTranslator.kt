@@ -191,7 +191,7 @@ internal object PageTranslator {
     }
 
     private fun readCache(file: File): List<LocalText>? = runCatching {
-        if (!file.isFile) return null
+        if (!file.isFile) return@runCatching null
         val json = JSONArray(file.readText())
         (0 until json.length()).map { i ->
             val item = json.getJSONObject(i)
