@@ -1,7 +1,11 @@
 package app.mangatranslate
 
 import android.os.Bundle
-import android.graphics.BitmapFactory
+import android.graphics.drawable.BitmapDrawable
+import androidx.compose.foundation.Image
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -23,7 +27,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -73,7 +76,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     var mangas by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
     var topManhwa by remember { mutableStateOf<List<TopManhwaItem>>(emptyList()) }
     var readerReferer by remember { mutableStateOf<String?>(null) }
-    var imageRatios by remember { mutableStateOf<Map<Int, Float>>(emptyMap()) }
     var imageSizes by remember { mutableStateOf<Map<Int, Pair<Int, Int>>>(emptyMap()) }
     var asuraChapterCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var anime by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
@@ -95,7 +97,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
         ImageLoader.Builder(context)
             .okHttpClient(AsuraScansApi.imageHttpClient())
             .memoryCache { MemoryCache.Builder(context).maxSizePercent(0.20).build() }
-            .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("reader_images_v2")).maxSizeBytes(250L * 1024 * 1024).build() }
+            .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("reader_images_v3")).maxSizeBytes(250L * 1024 * 1024).build() }
             .crossfade(false)
             .build()
     }
@@ -141,7 +143,6 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
             reader = true
             translationBlocks = emptyMap()
             pages = emptyList()
-            imageRatios = emptyMap()
             imageSizes = emptyMap()
             readerReferer = when (ch.source) {
                 "MangaPill" -> MangaPillApi.referer(ch.externalUrl)
@@ -212,24 +213,21 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         items(pages.size, key = { index -> "$chapterId-$index" }) { index ->
                             val url = pages[index]
                             val model = if (url.startsWith("/")) File(url) else url
-                            val imageRatio = imageRatios[index] ?: remember(url) {
-                                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                                if (!url.startsWith("http")) BitmapFactory.decodeFile(url, options)
-                                if (options.outWidth > 0 && options.outHeight > 0) options.outWidth.toFloat() / options.outHeight.toFloat() else 0.70f
-                            }
                             var retryAttempt by remember(url) { mutableIntStateOf(0) }
-                            var pageLoading by remember(url, retryAttempt) { mutableStateOf(true) }
-                            var pageFailed by remember(url, retryAttempt) { mutableStateOf(false) }
+                            var prepared by remember(url, retryAttempt) { mutableStateOf<PreparedReaderPage?>(null) }
+                            var pageError by remember(url, retryAttempt) { mutableStateOf<String?>(null) }
                             val imageRequest = remember(url, readerReferer, retryAttempt) {
                                 ImageRequest.Builder(context).data(model).size(coil.size.Size(2048, 8192))
+                                    // Never hand a full-height hardware bitmap to the GPU.
+                                    .allowHardware(false)
+                                    .scale(coil.size.Scale.FIT)
                                     .crossfade(false)
                                     .addHeader("Referer", readerReferer ?: "https://mangadex.org/")
                                     .addHeader("User-Agent", "MangaTranslate/1.0")
                                     .apply {
                                         if (url.startsWith("https://")) {
-                                            // Include full URL/metadata; isolate old cached responses.
-                                            diskCacheKey("reader-v2:$url")
-                                            memoryCacheKey("reader-v2:$url")
+                                            diskCacheKey("reader-v3:$url")
+                                            memoryCacheKey("reader-v3:$url")
                                         }
                                         if (retryAttempt > 0) {
                                             diskCachePolicy(CachePolicy.WRITE_ONLY)
@@ -237,45 +235,57 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         }
                                     }.build()
                             }
-                            BoxWithConstraints(Modifier.fillMaxWidth().aspectRatio(imageRatio)
-                                .background(if (pageLoading || pageFailed) MaterialTheme.colorScheme.surfaceVariant else Color.Black).clipToBounds()) {
-                                key(retryAttempt) {
-                                AsyncImage(model = imageRequest, imageLoader = readerImageLoader, contentDescription = "Страница ${index + 1}", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize(),
-                                    onLoading = { pageLoading = true; pageFailed = false },
-                                    onSuccess = { state ->
-                                    pageLoading = false
-                                    pageFailed = false
-                                    val size = state.painter.intrinsicSize
-                                    if (size.width > 0f && size.height > 0f) {
-                                        val ratio = size.width / size.height
-                                        if (imageRatios[index] != ratio) imageRatios = imageRatios + (index to ratio)
-                                        val widthPx = size.width.toInt()
-                                        val heightPx = size.height.toInt()
-                                        if (widthPx > 0 && heightPx > 0 && imageSizes[index] != (widthPx to heightPx)) {
-                                            imageSizes = imageSizes + (index to (widthPx to heightPx))
+                            LaunchedEffect(imageRequest, retryAttempt) {
+                                pageError = null
+                                prepared = null
+                                try {
+                                    val result = readerImageLoader.execute(imageRequest)
+                                    if (result is coil.request.ErrorResult) throw result.throwable
+                                    val bitmap = (result.drawable as? BitmapDrawable)?.bitmap
+                                        ?: error("Неподдерживаемый тип изображения")
+                                    val page = withContext(Dispatchers.Default) { prepareReaderPage(bitmap) }
+                                    prepared = page
+                                    imageSizes = imageSizes + (index to (page.width to page.height))
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    // Don't expose remote URL or tokens in error text.
+                                    pageError = "Не удалось подготовить страницу ${index + 1} (${e.javaClass.simpleName})"
+                                } catch (_: OutOfMemoryError) {
+                                    pageError = "Недостаточно памяти для страницы ${index + 1}"
+                                }
+                            }
+                            val page = prepared
+                            if (page != null) {
+                                Column(Modifier.fillMaxWidth()) {
+                                    if (page.sampledBlack) {
+                                        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp)) {
+                                            Text("Изображение получено, но проверенные пиксели чёрные или прозрачные.", color = MaterialTheme.colorScheme.error)
+                                            Button(onClick = { retryAttempt++ }) { Text("Загрузить заново") }
                                         }
                                     }
-                                }, onError = { pageLoading = false; pageFailed = true })
+                                    // Each real bitmap is a separate, bounded GPU texture.
+                                    page.slices.forEachIndexed { part, slice ->
+                                        Image(
+                                            bitmap = slice,
+                                            contentDescription = if (part == 0) "Страница ${index + 1}" else null,
+                                            contentScale = ContentScale.FillBounds,
+                                            modifier = Modifier.fillMaxWidth().aspectRatio(slice.width.toFloat() / slice.height)
+                                        )
+                                    }
                                 }
-                                if (pageLoading || pageFailed) {
-                                    Column(Modifier.align(Alignment.Center).padding(12.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally) {
-                                        if (pageLoading) {
+                                // Translation remains disabled, as in the previous reader version.
+                            } else {
+                                Box(Modifier.fillMaxWidth().height(220.dp).background(MaterialTheme.colorScheme.surfaceVariant),
+                                    contentAlignment = Alignment.Center) {
+                                    Column(Modifier.padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        if (pageError == null) {
                                             CircularProgressIndicator(Modifier.size(28.dp))
                                             Text("Загрузка страницы ${index + 1}…", modifier = Modifier.padding(top = 8.dp))
                                         } else {
-                                            Text("Не удалось загрузить страницу ${index + 1}", color = MaterialTheme.colorScheme.error)
+                                            Text(pageError.orEmpty(), color = MaterialTheme.colorScheme.error)
                                             Button(onClick = { retryAttempt++ }) { Text("Повторить") }
                                         }
-                                    }
-                                }
-                                if (false) translationBlocks[index]?.forEach { block ->
-                                    val x = maxWidth * block.x.coerceIn(0f, 0.98f)
-                                    val y = maxHeight * block.y.coerceIn(0f, 0.98f)
-                                    val w = (maxWidth * block.width).coerceIn(30.dp, maxWidth)
-                                    val h = (maxHeight * block.height).coerceIn(18.dp, maxHeight)
-                                    Box(Modifier.offset(x, y).width(w).height(h).background(Color(0xFFFDFBF2)), contentAlignment = Alignment.Center) {
-                                        Text(block.text, color = Color.Black, fontSize = 10.sp, lineHeight = 11.sp, fontWeight = FontWeight.Medium)
                                     }
                                 }
                             }
@@ -520,7 +530,26 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     SettingSwitch("Автопрокрутка в читалке", autoScroll) { autoScroll = it; prefs.edit().putBoolean("autoscroll", it).apply() }
                     Text("Скорость автопрокрутки: ${speed.toInt()}", modifier = Modifier.padding(top = 12.dp))
                     Slider(value = speed, onValueChange = { speed = it; prefs.edit().putFloat("speed", it).apply() }, valueRange = 5f..120f)
-                    Text("Версия 1.0.0 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
+                    Button(onClick = {
+                        scope.launch {
+                            try {
+                                val file = withContext(Dispatchers.IO) { createReaderDiagnostic(context.cacheDir) }
+                                chapterId = "reader-diagnostic-v3"
+                                readerTitle = "Проверка длинной страницы"
+                                readerReferer = null
+                                imageSizes = emptyMap()
+                                translationBlocks = emptyMap()
+                                error = ""
+                                loading = false
+                                pages = listOf(file.absolutePath)
+                                reader = true
+                            } catch (e: Exception) {
+                                error = "Не удалось создать тестовую страницу: ${e.javaClass.simpleName}"
+                            }
+                        }
+                    }) { Text("Проверка длинной страницы") }
+                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+                    Text("Версия 1.0.2 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
                 }
             }
         }
