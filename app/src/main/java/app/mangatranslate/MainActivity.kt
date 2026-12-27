@@ -2,6 +2,11 @@ package app.mangatranslate
 
 import android.os.Bundle
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.Bitmap
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.Image
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,49 +59,39 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dark by remember { mutableStateOf(prefs.getBoolean("dark", true)) }
-    var target by remember { mutableStateOf(prefs.getString("target", "Русский") ?: "Русский") }
     var source by remember { mutableStateOf(prefs.getString("source", "English") ?: "English") }
-    var overlay by remember { mutableStateOf(prefs.getBoolean("overlay", true)) }
+    var overlay by remember { mutableStateOf(prefs.getBoolean("translate_ru", true)) }
     var autoScroll by remember { mutableStateOf(prefs.getBoolean("autoscroll", false)) }
     var speed by remember { mutableFloatStateOf(prefs.getFloat("speed", 30f)) }
     var tab by remember { mutableIntStateOf(0) }
-    var query by remember { mutableStateOf("") }
-    var manhwaQuery by remember { mutableStateOf("") }
-    var manhwaResults by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
-    var manhwaLoading by remember { mutableStateOf(false) }
-    var manhwaError by remember { mutableStateOf("") }
-    var manhwaChapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
-    var selectedManhwa by remember { mutableStateOf<MangaItem?>(null) }
-    var mangas by remember { mutableStateOf<List<MangaItem>>(emptyList()) }
+    val homeCatalogue = remember { CatalogueState() }
+    val searchCatalogue = remember { CatalogueState() }
     var topManhwa by remember { mutableStateOf<List<TopManhwaItem>>(emptyList()) }
     var readerReferer by remember { mutableStateOf<String?>(null) }
     var imageSizes by remember { mutableStateOf<Map<Int, Pair<Int, Int>>>(emptyMap()) }
-    var asuraChapterCounts by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
-    var anime by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
-    var chapters by remember { mutableStateOf<List<ChapterItem>>(emptyList()) }
-    var selectedManga by remember { mutableStateOf<MangaItem?>(null) }
     var readerTitle by remember { mutableStateOf("") }
     var chapterId by remember { mutableStateOf("") }
+    var activeChapter by remember { mutableStateOf<ChapterItem?>(null) }
+    var activeMangaTitle by remember { mutableStateOf("") }
+    var chapterJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var chapterGeneration by remember { mutableIntStateOf(0) }
     var pages by remember { mutableStateOf<List<String>>(emptyList()) }
     var loading by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
     var downloaded by remember { mutableStateOf(prefs.getStringSet("downloads", emptySet())?.toSet() ?: emptySet()) }
     var bookmarks by remember { mutableStateOf(prefs.getStringSet("bookmarks", emptySet())?.toSet() ?: emptySet()) }
-    var translationBlocks by remember { mutableStateOf<Map<Int, List<TranslationBlock>>>(emptyMap()) }
-    var translating by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var reader by remember { mutableStateOf(false) }
-    var language by remember { mutableStateOf("en") }
     val listState = rememberLazyListState()
     val readerImageLoader = remember(context) {
         ImageLoader.Builder(context)
             .okHttpClient(AsuraScansApi.imageHttpClient())
-            .memoryCache { MemoryCache.Builder(context).maxSizePercent(0.20).build() }
+            .memoryCache { MemoryCache.Builder(context).maxSizePercent(0.16).build() }
             .diskCache { DiskCache.Builder().directory(context.cacheDir.resolve("reader_images_v3")).maxSizeBytes(250L * 1024 * 1024).build() }
             .crossfade(false)
             .build()
@@ -117,13 +112,16 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     }
     LaunchedEffect(tab) { if (tab == 0 && topManhwa.isEmpty() && !malLoading) loadTopManhwa() }
 
-    // Samsung/Android system Back must close the reader, not finish the activity.
-    BackHandler(enabled = reader) {
+    fun closeReader() {
+        chapterGeneration++
+        chapterJob?.cancel()
         reader = false
         autoScroll = false
         prefs.edit().putBoolean("autoscroll", false).apply()
         error = ""
+        loading = false
     }
+    BackHandler(enabled = reader) { closeReader() }
     LaunchedEffect(reader, chapterId, pages.size) {
         if (reader && pages.isNotEmpty()) {
             listState.scrollToItem(prefs.getInt("pos_$chapterId", 0).coerceIn(0, pages.lastIndex))
@@ -134,14 +132,17 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
     }
 
     fun saveSet(key: String, values: Set<String>) { prefs.edit().putStringSet(key, values.toMutableSet()).apply() }
-    fun openChapter(ch: ChapterItem) {
-        scope.launch {
+    fun openChapter(ch: ChapterItem, mangaTitle: String = "") {
+        chapterJob?.cancel()
+        val ticket = ++chapterGeneration
+        chapterJob = scope.launch {
             loading = true
             error = ""
-            readerTitle = ch.title
+            activeChapter = ch
+            activeMangaTitle = mangaTitle
+            readerTitle = if (mangaTitle.isBlank()) ch.title else "$mangaTitle · ${ch.title}"
             chapterId = ch.id.replace(Regex("[^A-Za-z0-9._-]"), "_")
             reader = true
-            translationBlocks = emptyMap()
             pages = emptyList()
             imageSizes = emptyMap()
             readerReferer = when (ch.source) {
@@ -156,46 +157,74 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     "Asura Scans" -> AsuraScansApi.pages(ch.externalUrl)
                     else -> MangaDex.pages(ch.id)
                 }
+                if (ticket != chapterGeneration) return@launch
                 if (remotePages.isEmpty()) error("Источник не вернул прямые изображения страниц этой главы.")
                 else pages = remotePages
-            } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
                 error = e.message ?: "Не удалось открыть страницы главы"
                 pages = emptyList()
-            } finally { loading = false }
+            } finally { if (ticket == chapterGeneration) loading = false }
         }
     }
 
-    MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+    MaterialTheme(colorScheme = if (dark) darkColorScheme(
+        primary = Color(0xFF80DCCA), onPrimary = Color(0xFF00382E), primaryContainer = Color(0xFF164D43),
+        secondary = Color(0xFFF9B782), background = Color(0xFF10181A), surface = Color(0xFF192426),
+        surfaceVariant = Color(0xFF253638), onSurface = Color(0xFFF0F7F5), onSurfaceVariant = Color(0xFFB7CCC8)
+    ) else lightColorScheme(primary = Color(0xFF006B5D), secondary = Color(0xFF9B4F23),
+        background = Color(0xFFF4F8F6), surface = Color(0xFFFAFDFB), surfaceVariant = Color(0xFFDCEAE6))) {
         Scaffold(
             topBar = {
                 TopAppBar(
-                    title = { Text(if (reader) readerTitle else "MangaTranslate", fontWeight = FontWeight.Bold) },
-                    navigationIcon = { if (reader) IconButton(onClick = { reader = false }) { Icon(Icons.Default.ArrowBack, "Назад") } },
+                    title = {
+                        if (reader) Text(readerTitle, fontWeight = FontWeight.Bold, maxLines = 1)
+                        else Row(verticalAlignment = Alignment.CenterVertically) {
+                            Image(painterResource(R.drawable.ic_manga_mark), null, Modifier.size(34.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Text("MangaTranslate", fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    navigationIcon = { if (reader) IconButton(onClick = { closeReader() }) { Icon(Icons.Default.ArrowBack, "Назад") } },
                     actions = {
-                        if (reader) IconButton(onClick = {
+                        if (reader && activeChapter != null) IconButton(onClick = {
+                            val ch = activeChapter ?: return@IconButton
                             val next = bookmarks.toMutableSet()
-                            if (chapterId in next) next.remove(chapterId) else next.add(chapterId)
+                            if (chapterId in next) {
+                                next.remove(chapterId)
+                                prefs.edit().remove("bookmark_meta_$chapterId").apply()
+                            } else {
+                                next.add(chapterId)
+                                saveBookmarkMeta(prefs, chapterId, ch, activeMangaTitle)
+                            }
                             bookmarks = next; saveSet("bookmarks", next)
                         }) { Icon(if (chapterId in bookmarks) Icons.Default.Bookmark else Icons.Default.BookmarkBorder, "Закладка") }
-                        else IconButton(onClick = { tab = 3 }) { Icon(Icons.Default.Settings, "Настройки") }
+                        else if (!reader) IconButton(onClick = { tab = 3 }) { Icon(Icons.Default.Settings, "Настройки") }
                     }
                 )
             },
             bottomBar = {
                 if (!reader) NavigationBar {
-                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Explore, null) }, label = { Text("Каталог") })
+                    NavigationBarItem(selected = tab == 0, onClick = { tab = 0 }, icon = { Icon(Icons.Default.Home, null) }, label = { Text("Главная") })
+                    NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Default.Search, null) }, label = { Text("Поиск") })
                     NavigationBarItem(selected = tab == 1, onClick = { tab = 1 }, icon = { Icon(Icons.Default.Bookmarks, null) }, label = { Text("Закладки") })
                     NavigationBarItem(selected = tab == 2, onClick = { tab = 2 }, icon = { Icon(Icons.Default.Download, null) }, label = { Text("Загрузки") })
                     NavigationBarItem(selected = tab == 3, onClick = { tab = 3 }, icon = { Icon(Icons.Default.Settings, null) }, label = { Text("Настройки") })
-                    NavigationBarItem(selected = tab == 4, onClick = { tab = 4 }, icon = { Icon(Icons.Default.AutoStories, null) }, label = { Text("Манхва") })
                 }
             }
         ) { padding ->
             if (reader) {
                 Column(Modifier.fillMaxSize().padding(padding)) {
                     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Страниц: ${pages.size}", style = MaterialTheme.typography.labelLarge)
+                        Text("${(listState.firstVisibleItemIndex + 1).coerceAtMost(pages.size)}/${pages.size}", style = MaterialTheme.typography.labelLarge)
                         Spacer(Modifier.weight(1f))
+                        FilterChip(selected = overlay, onClick = {
+                            overlay = !overlay
+                            prefs.edit().putBoolean("translate_ru", overlay).apply()
+                        }, label = { Text(if (overlay) "Русский" else "Оригинал") }, leadingIcon = {
+                            Icon(Icons.Default.Translate, null, Modifier.size(18.dp))
+                        })
+                        Spacer(Modifier.width(6.dp))
                         IconButton(onClick = { autoScroll = !autoScroll; prefs.edit().putBoolean("autoscroll", autoScroll).apply() }) {
                             Icon(if (autoScroll) Icons.Default.Pause else Icons.Default.PlayArrow, "Автопрокрутка")
                         }
@@ -204,9 +233,9 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
                     if (pages.isEmpty() && !loading && error.isBlank()) Text("В этой главе нет доступных страниц.", modifier = Modifier.padding(16.dp))
                     LaunchedEffect(autoScroll, speed, pages.size) {
-                        while (autoScroll && listState.firstVisibleItemIndex < pages.lastIndex) {
-                            delay((1200f / (speed / 10f).coerceAtLeast(0.5f)).toLong().coerceIn(120L, 2400L))
-                            listState.animateScrollToItem((listState.firstVisibleItemIndex + 1).coerceAtMost(pages.lastIndex))
+                        while (autoScroll && pages.isNotEmpty()) {
+                            delay(32L)
+                            if (listState.canScrollForward) listState.scrollBy((speed * 0.045f).coerceAtLeast(0.5f))
                         }
                     }
                     LazyColumn(state = listState, modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -215,6 +244,10 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             val model = if (url.startsWith("/")) File(url) else url
                             var retryAttempt by remember(url) { mutableIntStateOf(0) }
                             var prepared by remember(url, retryAttempt) { mutableStateOf<PreparedReaderPage?>(null) }
+                            var originalBitmap by remember(url, retryAttempt) { mutableStateOf<Bitmap?>(null) }
+                            var translated by remember(url, retryAttempt, source) { mutableStateOf<TranslatedPage?>(null) }
+                            var translationStatus by remember(url, retryAttempt, source) { mutableStateOf("") }
+                            var translationRetry by remember(url, retryAttempt, source) { mutableIntStateOf(0) }
                             var pageError by remember(url, retryAttempt) { mutableStateOf<String?>(null) }
                             val imageRequest = remember(url, readerReferer, retryAttempt) {
                                 ImageRequest.Builder(context).data(model).size(coil.size.Size(2048, 8192))
@@ -245,6 +278,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                         ?: error("Неподдерживаемый тип изображения")
                                     val page = withContext(Dispatchers.Default) { prepareReaderPage(bitmap) }
                                     prepared = page
+                                    originalBitmap = bitmap
                                     imageSizes = imageSizes + (index to (page.width to page.height))
                                 } catch (e: CancellationException) {
                                     throw e
@@ -255,13 +289,35 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                                     pageError = "Недостаточно памяти для страницы ${index + 1}"
                                 }
                             }
-                            val page = prepared
+                            LaunchedEffect(originalBitmap, overlay, source, translationRetry) {
+                                val bitmap = originalBitmap ?: return@LaunchedEffect
+                                if (!overlay || translated != null || chapterId == "reader-diagnostic-v3") return@LaunchedEffect
+                                translationStatus = "Перевод страницы… при первом запуске загружается языковая модель"
+                                try {
+                                    val result = PageTranslator.translate(context, bitmap, url, source)
+                                    translated = result
+                                    translationStatus = if (result.replaced == 0) "Нет распознанного текста для замены"
+                                        else if (result.skipped > 0) "Переведено: ${result.replaced} · не поместилось: ${result.skipped}" else ""
+                                } catch (e: CancellationException) { throw e }
+                                catch (e: Exception) { translationStatus = "Не удалось перевести. Проверь интернет для загрузки модели."; }
+                                catch (_: OutOfMemoryError) { translationStatus = "Недостаточно памяти для перевода." }
+                            }
+                            val page = if (overlay) translated?.page ?: prepared else prepared
                             if (page != null) {
                                 Column(Modifier.fillMaxWidth()) {
                                     if (page.sampledBlack) {
                                         Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant).padding(12.dp)) {
                                             Text("Изображение получено, но проверенные пиксели чёрные или прозрачные.", color = MaterialTheme.colorScheme.error)
                                             Button(onClick = { retryAttempt++ }) { Text("Загрузить заново") }
+                                        }
+                                    }
+                                    if (overlay && translationStatus.isNotBlank()) {
+                                        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically) {
+                                            Text(translationStatus, Modifier.weight(1f), style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            if (translationStatus.startsWith("Не удалось") || translationStatus.startsWith("Недостаточно"))
+                                                TextButton(onClick = { translationRetry++ }) { Text("Повторить") }
                                         }
                                     }
                                     // Each real bitmap is a separate, bounded GPU texture.
@@ -292,220 +348,38 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                             Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Страница ${index + 1}/${pages.size}" + (imageSizes[index]?.let { " · ${it.first}×${it.second} px" } ?: ""), style = MaterialTheme.typography.labelSmall)
                                 Spacer(Modifier.weight(1f))
-                                if (false) TextButton(enabled = index !in translating, onClick = {
-                                    scope.launch {
-                                        translating = translating + index
-                                        try {
-                                            val result = ReaderEngine.translatePage(context, url, target, source, readerReferer)
-                                            if (result.first > 0) {
-                                                translationBlocks = translationBlocks + (index to result.second)
-                                                error = ""
-                                            } else {
-                                                translationBlocks = translationBlocks - index
-                                                error = "На странице ${index + 1} OCR не нашёл текст. Проверь язык оригинала в настройках."
-                                            }
-                                        } catch (e: Exception) { error = "OCR/перевод: ${e.message}" }
-                                        translating = translating - index
-                                    }
-                                }) { Text(if (index in translating) "Перевожу…" else if (index in translationBlocks) "Обновить перевод" else "Перевести страницу") }
+                                if (overlay && translated != null && translated!!.replaced > 0)
+                                    Text("RU", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelSmall)
                             }
                         }
                     }
                 }
             } else when (tab) {
-                0 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
-                    Text("Топ‑10 онгоинг манхвы", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                    if (malLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (malError.isNotBlank()) Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(malError, modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                        TextButton(onClick = { loadTopManhwa() }, enabled = !malLoading) { Text("Повторить") }
-                    }
-                    if (topManhwa.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 8.dp)) {
-                            items(topManhwa, key = { it.malId }) { item ->
-                                Card(Modifier.width(142.dp).clickable { tab = 4; manhwaQuery = item.title }) {
-                                    Column(Modifier.padding(8.dp)) {
-                                        AsyncImage(item.coverUrl, null, Modifier.fillMaxWidth().height(170.dp), contentScale = ContentScale.Crop)
-                                        Text(item.title, maxLines = 2, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                                        Text("★ ${if (item.score > 0) "%.2f".format(item.score) else "—"}", style = MaterialTheme.typography.labelSmall)
-                                        Text("MAL #${item.malId}", style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    OutlinedTextField(value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Поиск манхвы (Asura Scans)") }, trailingIcon = {
-                        IconButton(enabled = query.isNotBlank() && !loading, onClick = {
-                            scope.launch {
-                                loading = true; error = ""; mangas = emptyList(); chapters = emptyList(); selectedManga = null; asuraChapterCounts = emptyMap()
-                                try {
-                                    mangas = AsuraScansApi.search(query.trim())
-                                    if (mangas.isEmpty()) error = "Asura Scans не нашёл произведений."
-                                    else {
-                                        val gate = Semaphore(2)
-                                        mangas.forEach { item ->
-                                            launch {
-                                                val count = runCatching { gate.withPermit { AsuraScansApi.chapters(item).size } }.getOrNull()
-                                                if (count != null) asuraChapterCounts = asuraChapterCounts + (item.id to count)
-                                            }
-                                        }
-                                    }
-                                } catch (e: Exception) { error = e.message ?: "Ошибка поиска Asura Scans" }
-                                loading = false
-                            }
-                        }) { Icon(Icons.Default.Search, null) }
-                    }, singleLine = true)
-                    Text("Источник чтения: Asura Scans. Остальные источники временно отключены.", style = MaterialTheme.typography.labelSmall)
-                    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                    LazyColumn {
-                        items(mangas, key = { "${it.source}:${it.id}" }) { manga ->
-                            ListItem(
-                                headlineContent = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(manga.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                        Text("${asuraChapterCounts[manga.id]?.let { "$it глав" } ?: "главы…"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                },
-                                supportingContent = { Text(if (manga.source == "MyAnimeList") "Каталог MAL · источник чтения подбирается при открытии" else "${manga.source} · Манга / манхва") },
-                                leadingContent = { AsyncImage(manga.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
-                                modifier = Modifier.clickable {
-                                    error = ""
-                                    scope.launch {
-                                        loading = true
-                                        try {
-                                            val target = if (manga.source == "MyAnimeList") {
-                                                val candidates = AsuraScansApi.search(manga.title)
-                                                fun norm(value: String) = value.lowercase().filter { it.isLetterOrDigit() }
-                                                val wanted = norm(manga.title)
-                                                candidates.maxByOrNull { candidate ->
-                                                    val actual = norm(candidate.title)
-                                                    when {
-                                                        actual == wanted -> 1000
-                                                        actual.contains(wanted) || wanted.contains(actual) -> 500
-                                                        else -> 0
-                                                    }
-                                                }?.takeIf { candidate ->
-                                                    val actual = norm(candidate.title)
-                                                    actual == wanted || actual.contains(wanted) || wanted.contains(actual)
-                                                } ?: error("Asura Scans не нашёл читаемую версию этой серии.")
-                                            } else manga
-                                            selectedManga = target
-                                            chapters = when (target.source) {
-                                                "Asura Scans" -> AsuraScansApi.chapters(target)
-                                                else -> emptyList()
-                                            }
-                                            if (chapters.isEmpty()) error = "Серия найдена (${target.source}), но источник не вернул доступных глав."
-                                        } catch (e: Exception) {
-                                            error = e.message ?: "Не удалось загрузить главы"
-                                            chapters = emptyList()
-                                        }
-                                        loading = false
-                                    }
-                                }
-                            )
-                            if (selectedManga?.let { it.source == manga.source && it.id == manga.id } == true) {
-                                if (chapters.isEmpty()) {
-                                    Text("Список глав пуст. Попробуй обновить поиск или выбрать другую серию.", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 72.dp, top = 8.dp, bottom = 8.dp))
-                                } else {
-                                    chapters.forEach { ch ->
-                                        ListItem(
-                                            headlineContent = { Text(ch.title) },
-                                            supportingContent = { Text("Asura Scans · открыть главу") },
-                                            leadingContent = { Icon(Icons.Default.MenuBook, null) },
-                                            modifier = Modifier.clickable { openChapter(ch) }
-                                        )
-                                    }
-                                }
-                            }
-                            HorizontalDivider()
-                        }
-                        if (anime.isNotEmpty()) item { Text("Аниме · AniList", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(12.dp)) }
-                        items(anime) { item -> ListItem(headlineContent = { Text(item.first) }, supportingContent = { Text(item.second) }, leadingContent = { Icon(Icons.Default.LiveTv, null) }) }
-                    }
-                }
-                4 -> Column(Modifier.fillMaxSize().padding(padding).padding(12.dp)) {
-                    OutlinedTextField(value = manhwaQuery, onValueChange = { manhwaQuery = it }, modifier = Modifier.fillMaxWidth(), label = { Text("Поиск манхвы") }, trailingIcon = {
-                        IconButton(enabled = manhwaQuery.isNotBlank() && !manhwaLoading, onClick = {
-                            scope.launch {
-                                manhwaLoading = true
-                                manhwaError = ""
-                                manhwaResults = emptyList()
-                                manhwaChapters = emptyList()
-                                selectedManhwa = null
-                                val q = manhwaQuery.trim()
-                                try {
-                                    manhwaResults = AsuraScansApi.search(q)
-                                    if (manhwaResults.isEmpty()) manhwaError = "Asura Scans не нашёл манхву."
-                                    else {
-                                        val gate = Semaphore(2)
-                                        manhwaResults.forEach { item ->
-                                            launch {
-                                                val count = runCatching { gate.withPermit { AsuraScansApi.chapters(item).size } }.getOrNull()
-                                                if (count != null) asuraChapterCounts = asuraChapterCounts + (item.id to count)
-                                            }
-                                        }
-                                    }
-                                } catch (e: Exception) { manhwaError = e.message ?: "Ошибка поиска Asura Scans" }
-                                manhwaLoading = false
-                            }
-                        }) { Icon(Icons.Default.Search, null) }
-                    }, singleLine = true)
-                    if (manhwaLoading) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (manhwaError.isNotBlank()) Text(manhwaError, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                    LazyColumn {
-                        items(manhwaResults, key = { "${it.source}:${it.id}" }) { item ->
-                            ListItem(
-                                headlineContent = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(item.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                        Text("${asuraChapterCounts[item.id]?.let { "$it глав" } ?: "главы…"}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
-                                    }
-                                },
-                                supportingContent = { Text(item.source) },
-                                leadingContent = { AsyncImage(item.coverUrl, null, Modifier.size(52.dp, 72.dp), contentScale = ContentScale.Crop) },
-                                modifier = Modifier.clickable {
-                                    scope.launch {
-                                        manhwaLoading = true
-                                        manhwaError = ""
-                                        selectedManhwa = item
-                                        try {
-                                            manhwaChapters = when (item.source) {
-                                                "Asura Scans" -> AsuraScansApi.chapters(item)
-                                                else -> emptyList()
-                                            }
-                                            if (manhwaChapters.isEmpty()) manhwaError = "Серия найдена, но источник не вернул доступных глав."
-                                        } catch (e: Exception) {
-                                            manhwaError = e.message ?: "Не удалось загрузить главы"
-                                            manhwaChapters = emptyList()
-                                        }
-                                        manhwaLoading = false
-                                    }
-                                }
-                            )
-                            if (selectedManhwa?.let { it.source == item.source && it.id == item.id } == true) {
-                                if (manhwaChapters.isEmpty()) {
-                                    Text("Список глав пуст. Попробуй обновить поиск или выбрать другую серию.", color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 72.dp, top = 8.dp, bottom = 8.dp))
-                                } else {
-                                    manhwaChapters.forEach { ch ->
-                                        ListItem(
-                                            headlineContent = { Text(ch.title) },
-                                            supportingContent = { Text("Asura Scans · открыть главу") },
-                                            leadingContent = { Icon(Icons.Default.MenuBook, null) },
-                                            modifier = Modifier.clickable { openChapter(ch) }
-                                        )
-                                    }
-                                }
-                            }
-                            HorizontalDivider()
-                        }
-                    }
-                }
+                0 -> CatalogueScreen(homeCatalogue, Modifier.padding(padding), top = topManhwa, showRanking = true,
+                    rankingLoading = malLoading, rankingError = malError, onRetryRanking = { loadTopManhwa() },
+                    onRankingClick = { title ->
+                        tab = 4
+                        searchCatalogue.search(scope, title)
+                    }, onChapter = { manga, ch -> openChapter(ch, manga.title) })
+                4 -> CatalogueScreen(searchCatalogue, Modifier.padding(padding),
+                    onChapter = { manga, ch -> openChapter(ch, manga.title) })
                 1 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
                     Text("Закладки", style = MaterialTheme.typography.titleLarge)
                     if (bookmarks.isEmpty()) Text("Здесь будут сохранённые главы.")
-                    else bookmarks.forEach { id ->
-                        ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Нажмите, чтобы открыть закладку") }, leadingContent = { Icon(Icons.Default.Bookmark, null) }, modifier = Modifier.clickable { openChapter(ChapterItem(id, "Сохранённая глава")) }, trailingContent = { IconButton(onClick = { bookmarks = bookmarks - id; saveSet("bookmarks", bookmarks) }) { Icon(Icons.Default.Delete, null) } })
+                    else LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(bookmarks.toList().sorted()) { id ->
+                            val saved = readBookmarkMeta(prefs, id)
+                            ElevatedCard(Modifier.fillMaxWidth()) {
+                                ListItem(headlineContent = { Text(saved?.let { it.second.ifBlank { it.first.title } } ?: "Старая закладка") },
+                                    supportingContent = { Text(saved?.first?.title ?: "Добавь главу повторно") },
+                                    leadingContent = { Icon(Icons.Default.Bookmark, null, tint = MaterialTheme.colorScheme.primary) },
+                                    modifier = Modifier.clickable(enabled = saved != null) { saved?.let { openChapter(it.first, it.second) } },
+                                    trailingContent = { IconButton(onClick = {
+                                        bookmarks = bookmarks - id; saveSet("bookmarks", bookmarks)
+                                        prefs.edit().remove("bookmark_meta_$id").apply()
+                                    }) { Icon(Icons.Default.Delete, "Удалить") } })
+                            }
+                        }
                     }
                 }
                 2 -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp)) {
@@ -516,7 +390,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         ListItem(headlineContent = { Text("Глава $id") }, supportingContent = { Text("Нажмите, чтобы читать офлайн") }, leadingContent = { Icon(Icons.Default.DownloadDone, null) }, modifier = Modifier.clickable {
                             val dir = File(context.filesDir, "chapters/$id")
                             val localPages = dir.listFiles()?.filter { it.isFile }?.sortedBy { it.name }?.map { it.absolutePath } ?: emptyList()
-                            if (localPages.isNotEmpty()) { chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = "" }
+                            if (localPages.isNotEmpty()) { activeChapter = null; chapterId = id; readerTitle = "Офлайн-глава"; pages = localPages; reader = true; error = ""; imageSizes = emptyMap() }
                             else error = "Файлы главы не найдены"
                         }, trailingContent = { IconButton(onClick = {
                             File(context.filesDir, "chapters/$id").deleteRecursively()
@@ -526,7 +400,20 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                 }
                 else -> Column(Modifier.fillMaxSize().padding(padding).padding(16.dp).verticalScroll(rememberScrollState())) {
                     Text("Настройки", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("Оформление", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                     SettingSwitch("Тёмная тема", dark) { dark = it; prefs.edit().putBoolean("dark", it).apply() }
+                    HorizontalDivider(Modifier.padding(vertical = 12.dp))
+                    Text("Чтение и перевод", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                    SettingSwitch("Переводить страницы на русский", overlay) { overlay = it; prefs.edit().putBoolean("translate_ru", it).apply() }
+                    Text("Язык текста в манхве", style = MaterialTheme.typography.labelLarge)
+                    val languages = listOf("English" to "Английский", "Korean" to "Корейский", "Japanese" to "Японский", "Chinese" to "Китайский")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        languages.forEach { (key, label) ->
+                            FilterChip(selected = source == key, onClick = { source = key; prefs.edit().putString("source", key).apply() }, label = { Text(label) })
+                        }
+                    }
+                    Text("Первая загрузка модели требует интернета. Затем перевод выполняется на устройстве.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     SettingSwitch("Автопрокрутка в читалке", autoScroll) { autoScroll = it; prefs.edit().putBoolean("autoscroll", it).apply() }
                     Text("Скорость автопрокрутки: ${speed.toInt()}", modifier = Modifier.padding(top = 12.dp))
                     Slider(value = speed, onValueChange = { speed = it; prefs.edit().putFloat("speed", it).apply() }, valueRange = 5f..120f)
@@ -534,11 +421,11 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         scope.launch {
                             try {
                                 val file = withContext(Dispatchers.IO) { createReaderDiagnostic(context.cacheDir) }
+                                activeChapter = null
                                 chapterId = "reader-diagnostic-v3"
                                 readerTitle = "Проверка длинной страницы"
                                 readerReferer = null
                                 imageSizes = emptyMap()
-                                translationBlocks = emptyMap()
                                 error = ""
                                 loading = false
                                 pages = listOf(file.absolutePath)
@@ -549,7 +436,7 @@ private fun MangaTranslateApp(prefs: android.content.SharedPreferences) {
                         }
                     }) { Text("Проверка длинной страницы") }
                     if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
-                    Text("Версия 1.0.2 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
+                    Text("Версия 1.1.0 · Android 8.0+", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(top = 16.dp))
                 }
             }
         }
@@ -564,3 +451,16 @@ private fun SettingSwitch(label: String, checked: Boolean, onChange: (Boolean) -
     }
 }
 
+
+private fun saveBookmarkMeta(prefs: android.content.SharedPreferences, id: String, ch: ChapterItem, title: String) {
+    val json = org.json.JSONObject().put("id", ch.id).put("title", ch.title).put("chapter", ch.chapter)
+        .put("url", ch.externalUrl).put("source", ch.source).put("manga", title)
+    prefs.edit().putString("bookmark_meta_$id", json.toString()).apply()
+}
+
+private fun readBookmarkMeta(prefs: android.content.SharedPreferences, id: String): Pair<ChapterItem, String>? = runCatching {
+    val raw = prefs.getString("bookmark_meta_$id", null) ?: return null
+    val json = org.json.JSONObject(raw)
+    ChapterItem(json.getString("id"), json.getString("title"), json.optString("chapter"),
+        json.optString("url"), json.optString("source")) to json.optString("manga")
+}.getOrNull()
